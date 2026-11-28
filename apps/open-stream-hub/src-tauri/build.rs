@@ -27,6 +27,7 @@ fn main() {
             "mark_all_profiles_for_review",
             "validate_profile",
             "export_profile",
+            "export_mhz",
             "export_quick_map",
             "reveal_quick_map",
             "replay_demo",

@@ -50,10 +50,15 @@ pub fn file_name(slug: &str, stamp: &str) -> String {
     format!("{slug}-{stamp}.json")
 }
 
-/// `(slug, sort stamp)` of `<slug>-yyyymmdd-hhmmss.json`, or None for any
-/// other name.
-fn export_stamp(name: &str) -> Option<(&str, &str)> {
-    let body = name.strip_suffix(".json")?;
+/// The `.mhz` export file name: `<slug>-yyyymmdd-hhmmss.mhz`.
+pub fn mhz_file_name(slug: &str, stamp: &str) -> String {
+    format!("{slug}-{stamp}.mhz")
+}
+
+/// `(slug, sort stamp)` of `<slug>-yyyymmdd-hhmmss<extension>`, or None for
+/// any other name.
+fn stamped_slug<'a>(name: &'a str, extension: &str) -> Option<(&'a str, &'a str)> {
+    let body = name.strip_suffix(extension)?;
     let stamp = body.get(body.len().checked_sub(STAMP_LEN)?..)?;
     let slug = body[..body.len() - STAMP_LEN].strip_suffix('-')?;
     let stamp_ok = stamp.bytes().enumerate().all(|(index, byte)| {
@@ -69,6 +74,18 @@ fn export_stamp(name: &str) -> Option<(&str, &str)> {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
     (stamp_ok && slug_ok).then_some((slug, stamp))
+}
+
+/// `(slug, sort stamp)` of `<slug>-yyyymmdd-hhmmss.json`, or None for any
+/// other name.
+fn export_stamp(name: &str) -> Option<(&str, &str)> {
+    stamped_slug(name, ".json")
+}
+
+/// `(slug, sort stamp)` of `<slug>-yyyymmdd-hhmmss.mhz`, or None for any
+/// other name.
+pub(crate) fn mhz_stamp(name: &str) -> Option<(&str, &str)> {
+    stamped_slug(name, ".mhz")
 }
 
 pub(crate) fn create_private_dir(directory: &Path, label: &str) -> Result<(), String> {

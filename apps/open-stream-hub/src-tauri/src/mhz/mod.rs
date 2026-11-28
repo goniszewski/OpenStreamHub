@@ -1,4 +1,4 @@
-//! Import of official MasterHUB `.mhz` profile files.
+//! Import and export of official MasterHUB `.mhz` profile files.
 //!
 //! A `.mhz` file is untrusted input from a stranger. `convert` reads it in
 //! memory (`archive`), parses the one profile JSON entry within bounds
@@ -7,9 +7,12 @@
 //! marked dry-run only (`import_flags`). The webview hands the bytes of the
 //! file the user picked or dropped, exactly like the JSON import; no path is
 //! ever passed, so the frontend cannot make the backend read another file.
-//! See `docs/research/masterhub-mhz-format.md`.
+//! `export` is the reverse direction: one profile becomes the official JSON
+//! payload in a hand-written in-memory ZIP, and refuses anything it cannot
+//! represent. See `docs/research/masterhub-mhz-format.md`.
 
 pub mod archive;
+pub mod export;
 pub mod json;
 mod mapping;
 #[cfg(test)]

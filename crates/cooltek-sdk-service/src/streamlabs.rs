@@ -1447,7 +1447,38 @@ mod tests {
             assert!(!error.contains("AudioSource"), "{error}");
             assert!(!error.contains("mic"), "{error}");
         }
-        // A visibility write on an item resource, too.
+        // A refused write on an audio resource (setDeflection, setMuted) hides
+        // the text the same way, as does a visibility write on an item resource.
+        for (action, replies) in [
+            (
+                audio_action(StreamlabsAudioOp::Set(40)),
+                vec![
+                    ok(audio()),
+                    Reply::Error(-32000, "AudioSource[\"mic\"] refused"),
+                ],
+            ),
+            (
+                audio_action(StreamlabsAudioOp::Adjust(5)),
+                vec![
+                    ok(audio()),
+                    ok(json!({"fader":{"deflection":0.5,"db":-3.0},"muted":false})),
+                    Reply::Error(-32000, "AudioSource[\"mic\"] refused"),
+                ],
+            ),
+            (
+                audio_action(StreamlabsAudioOp::Mute(ObsMuteOp::Mute)),
+                vec![
+                    ok(audio()),
+                    Reply::Error(-32000, "AudioSource[\"mic\"] refused"),
+                ],
+            ),
+        ] {
+            let (result, _) = run(action, replies);
+            let error = result.unwrap_err();
+            assert!(error.contains("code -32000"), "{error}");
+            assert!(!error.contains("AudioSource"), "{error}");
+            assert!(!error.contains("mic"), "{error}");
+        }
         let (result, _) = run(
             visibility("Camera", StreamlabsVisibilityOp::Show),
             vec![

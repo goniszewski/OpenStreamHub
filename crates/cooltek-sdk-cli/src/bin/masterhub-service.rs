@@ -39,6 +39,7 @@ use cooltek_sdk_service::{
     obs::{OBS_UNAVAILABLE, ObsClient, ObsEndpoint, ObsPassword},
     plugin::{PLUGIN_UNAVAILABLE, PluginBridge},
     streamlabs::{STREAMLABS_UNAVAILABLE, StreamlabsClient, StreamlabsEndpoint, StreamlabsToken},
+    twitch::{TWITCH_UNAVAILABLE, TwitchClient, TwitchClientId, TwitchToken},
 };
 use serde_json::json;
 
@@ -160,6 +161,22 @@ enum Command {
         /// memory, never logged. Requires --streamlabs-endpoint.
         #[arg(long, requires = "streamlabs_endpoint")]
         streamlabs_token_stdin: bool,
+        /// The client id of the user's own Twitch application, for the
+        /// `twitch_*` action types. The client id is public (the official app
+        /// ships one); no client secret exists or is needed: sign-in uses the
+        /// device code grant. Without this flag such an action is logged as
+        /// `action_unavailable` and does nothing. Each action sends one
+        /// HTTPS request to api.twitch.tv or id.twitch.tv, bounded to 8 s.
+        /// Requires --twitch-token-stdin.
+        #[arg(long, value_parser = TwitchClientId::parse, requires = "twitch_token_stdin")]
+        twitch_client_id: Option<TwitchClientId>,
+        /// Read the Twitch OAuth tokens from the next two lines of stdin
+        /// (the access token line, then the refresh token line, after the
+        /// OBS password and Streamlabs token lines when those are given).
+        /// Never accepted as an argument or environment variable, kept only
+        /// in memory, never logged. Requires --twitch-client-id.
+        #[arg(long, requires = "twitch_client_id")]
+        twitch_token_stdin: bool,
         /// End the session as Ctrl-C or SIGTERM would (hardware mode restored)
         /// when stdin reaches end of file, so a supervising process that dies,
         /// closing the stdin pipe it holds open, never leaves the device in
@@ -250,6 +267,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             obs_password_stdin,
             streamlabs_endpoint,
             streamlabs_token_stdin,
+            twitch_client_id,
+            twitch_token_stdin,
             exit_on_stdin_eof,
             blank_on_stop,
             control,
@@ -270,6 +289,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 streamlabs_token_stdin,
                 &mut io::stdin().lock(),
             )?;
+            // The two token lines follow the Streamlabs token line on the same buffer.
+            let twitch = twitch_client(twitch_client_id, twitch_token_stdin, &mut io::stdin().lock())?;
             // After the password line, before any HID access: a pipe whose
             // writer is gone would stop the run as soon as it started.
             if exit_on_stdin_eof {
@@ -411,6 +432,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             if let Some(streamlabs) = &streamlabs {
                 details["streamlabs"] = streamlabs_details(streamlabs);
             }
+            if let Some(twitch) = &twitch {
+                details["twitch"] = twitch_details(twitch);
+            }
             let control_out = stdout.clone();
             let plugins = plugin_host.then(|| {
                 let records = Mutex::new(stdout.clone());
@@ -455,6 +479,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                         abort,
                         obs,
                         streamlabs,
+                        twitch,
                         dispatcher_variables,
                         dispatcher_plugins,
                     ),
@@ -616,6 +641,28 @@ fn streamlabs_client(
     };
     let token = StreamlabsToken::read_line(stdin)?;
     Ok(Some(StreamlabsClient::new(endpoint, token)))
+}
+
+/// The Twitch client for `--twitch-client-id`, with the access and refresh
+/// tokens read from the next two lines of `stdin` (clap makes the two flags
+/// require each other). No I/O happens beyond those reads.
+fn twitch_client(
+    client_id: Option<TwitchClientId>,
+    token_stdin: bool,
+    stdin: &mut impl io::BufRead,
+) -> Result<Option<TwitchClient>, String> {
+    let (Some(client_id), true) = (client_id, token_stdin) else {
+        return Ok(None);
+    };
+    let access = TwitchToken::read_line(&mut *stdin)?;
+    let refresh = TwitchToken::read_line(&mut *stdin)?;
+    Ok(Some(TwitchClient::new(client_id, access, refresh)))
+}
+
+/// `service_start` details for Twitch: the client id and that tokens are
+/// held, never the tokens.
+fn twitch_details(twitch: &TwitchClient) -> serde_json::Value {
+    json!({"client_id": twitch.client_id().to_string(), "signed_in": twitch.is_signed_in()})
 }
 
 /// The live options for `run`. With `--exit-on-stdin-eof` it also starts the
@@ -788,6 +835,8 @@ enum Dispatcher {
         obs: bool,
         /// The same for a Streamlabs endpoint and token.
         streamlabs: bool,
+        /// The same for a Twitch client id and tokens.
+        twitch: bool,
         plugins: bool,
         macos: MacOsDispatcher,
     },
@@ -798,6 +847,7 @@ enum Dispatcher {
     Preview {
         obs: bool,
         streamlabs: bool,
+        twitch: bool,
         plugins: bool,
     },
     MacOs(MacOsDispatcher),
@@ -810,18 +860,22 @@ impl Dispatcher {
         abort: Arc<AtomicBool>,
         obs: Option<ObsClient>,
         streamlabs: Option<StreamlabsClient>,
+        twitch: Option<TwitchClient>,
         variables: cooltek_sdk_service::SharedVariables,
         plugins: Option<PluginBridge>,
     ) -> Self {
-        let (has_obs, has_streamlabs) = (obs.is_some(), streamlabs.is_some());
+        let (has_obs, has_streamlabs, has_twitch) =
+            (obs.is_some(), streamlabs.is_some(), twitch.is_some());
         let has_plugins = plugins.is_some();
         let macos = |abort: Arc<AtomicBool>| {
             let obs = obs.map(|obs| obs.with_cancellation(Arc::clone(&abort)));
             let streamlabs =
                 streamlabs.map(|streamlabs| streamlabs.with_cancellation(Arc::clone(&abort)));
+            let twitch = twitch.map(|twitch| twitch.with_cancellation(Arc::clone(&abort)));
             MacOsDispatcher::with_cancellation(abort)
                 .with_obs(obs)
                 .with_streamlabs(streamlabs)
+                .with_twitch(twitch)
                 .with_variables(variables)
                 .with_plugins(plugins)
         };
@@ -830,6 +884,7 @@ impl Dispatcher {
                 execute: flag,
                 obs: has_obs,
                 streamlabs: has_streamlabs,
+                twitch: has_twitch,
                 plugins: has_plugins,
                 macos: macos(abort),
             };
@@ -840,6 +895,7 @@ impl Dispatcher {
             Self::Preview {
                 obs: has_obs,
                 streamlabs: has_streamlabs,
+                twitch: has_twitch,
                 plugins: has_plugins,
             }
         }
@@ -852,12 +908,14 @@ impl Dispatcher {
 fn preview_unavailable(
     obs: bool,
     streamlabs: bool,
+    twitch: bool,
     plugins: bool,
     action: &cooltek_sdk_service::Action,
 ) -> Option<&'static str> {
     (!obs && action.uses_obs())
         .then_some(OBS_UNAVAILABLE)
         .or_else(|| (!streamlabs && action.uses_streamlabs()).then_some(STREAMLABS_UNAVAILABLE))
+        .or_else(|| (!twitch && action.uses_twitch()).then_some(TWITCH_UNAVAILABLE))
         .or_else(|| (!plugins && action.uses_plugins()).then_some(PLUGIN_UNAVAILABLE))
 }
 
@@ -925,20 +983,22 @@ impl ActionDispatcher for Dispatcher {
                 execute,
                 obs,
                 streamlabs,
+                twitch,
                 plugins,
                 macos,
             } => {
                 if execute.load(Ordering::SeqCst) {
                     macos.unavailable(action)
                 } else {
-                    preview_unavailable(*obs, *streamlabs, *plugins, action)
+                    preview_unavailable(*obs, *streamlabs, *twitch, *plugins, action)
                 }
             }
             Self::Preview {
                 obs,
                 streamlabs,
+                twitch,
                 plugins,
-            } => preview_unavailable(*obs, *streamlabs, *plugins, action),
+            } => preview_unavailable(*obs, *streamlabs, *twitch, *plugins, action),
             Self::MacOs(dispatcher) => dispatcher.unavailable(action),
         }
     }
@@ -1010,6 +1070,7 @@ fn replay(
     let mut dispatcher = Dispatcher::Preview {
         obs: false,
         streamlabs: false,
+        twitch: false,
         plugins: false,
     };
     let never = AtomicBool::new(false);
@@ -1556,6 +1617,151 @@ mod tests {
         );
     }
 
+    fn twitch_args(extra: &[&str]) -> Result<(Option<String>, bool), clap::Error> {
+        let mut args = vec![
+            "masterhub-service",
+            "run",
+            "--profile",
+            "p.json",
+            "--path-hex",
+            "41",
+        ];
+        args.extend_from_slice(extra);
+        Cli::try_parse_from(args).map(|cli| match cli.command {
+            Command::Run {
+                twitch_client_id,
+                twitch_token_stdin,
+                ..
+            } => (
+                twitch_client_id.map(|id| id.to_string()),
+                twitch_token_stdin,
+            ),
+            _ => unreachable!(),
+        })
+    }
+
+    #[test]
+    fn twitch_flags_need_each_other_accept_only_alphanumeric_ids_and_no_token_value() {
+        assert_eq!(twitch_args(&[]).unwrap(), (None, false));
+        for good in ["abc123DEF456", "0".repeat(30).as_str()] {
+            let parsed =
+                twitch_args(&["--twitch-client-id", good, "--twitch-token-stdin"]).unwrap();
+            assert_eq!(parsed, (Some(good.to_string()), true));
+        }
+        for bad in ["", "abc def", "abc;rm -rf /", "id/with/slash", &"x".repeat(65)] {
+            assert!(
+                twitch_args(&["--twitch-client-id", bad, "--twitch-token-stdin"]).is_err(),
+                "{bad:?}"
+            );
+        }
+        // The tokens are mandatory and travel on stdin only.
+        assert!(twitch_args(&["--twitch-client-id", "abc123"]).is_err());
+        assert!(twitch_args(&["--twitch-token-stdin"]).is_err());
+        for smuggled in [
+            &["--twitch-client-id", "abc123", "--twitch-token", "x"][..],
+            &["--twitch-client-id", "abc123", "--twitch-token-stdin=s3cret"][..],
+            &["--twitch-client-id=abc123", "--twitch-access-token", "x"][..],
+        ] {
+            assert!(twitch_args(smuggled).is_err(), "{smuggled:?}");
+        }
+        // All four secrets together parse, in their fixed order.
+        assert!(twitch_args(&[
+            "--obs-endpoint",
+            "127.0.0.1:4455",
+            "--obs-password-stdin",
+            "--streamlabs-endpoint",
+            "127.0.0.1:59650",
+            "--streamlabs-token-stdin",
+            "--twitch-client-id",
+            "abc123",
+            "--twitch-token-stdin",
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn the_twitch_tokens_follow_the_streamlabs_token_on_stdin_and_are_never_logged() {
+        let client_id = TwitchClientId::parse("abc123DEF456").unwrap();
+        // Not configured: stdin is never read.
+        let mut untouched = io::Cursor::new(b"access\ns3cret-refresh\n".to_vec());
+        assert!(
+            twitch_client(None, false, &mut untouched)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(untouched.position(), 0);
+        // All four secrets: OBS line, Streamlabs line, then access, then refresh.
+        let mut stdin = io::Cursor::new(
+            b"hunter2-secret\ns3cret-token\naccess-s3cret\nrefresh-s3cret\nlater\n".to_vec(),
+        );
+        let obs_endpoint = ObsEndpoint::parse("127.0.0.1:4455").unwrap();
+        obs_client(Some(obs_endpoint), true, &mut stdin).unwrap();
+        let sl_endpoint = StreamlabsEndpoint::parse("127.0.0.1:59650").unwrap();
+        streamlabs_client(Some(sl_endpoint), true, &mut stdin).unwrap();
+        let twitch = twitch_client(Some(client_id), true, &mut stdin)
+            .unwrap()
+            .unwrap();
+        assert!(twitch.is_signed_in());
+        let details = twitch_details(&twitch);
+        assert_eq!(
+            details,
+            json!({"client_id": "abc123DEF456", "signed_in": true})
+        );
+        for rendered in [details.to_string(), format!("{twitch:?}")] {
+            assert!(!rendered.contains("s3cret"), "{rendered}");
+        }
+        let mut rest = String::new();
+        stdin.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "later\n");
+        // A missing second line is an error that never echoes the first.
+        let error = twitch_client(
+            Some(TwitchClientId::parse("abc123").unwrap()),
+            true,
+            &mut io::Cursor::new(b"access-only\n".to_vec()),
+        )
+        .unwrap_err();
+        assert!(error.contains("Twitch token"), "{error}");
+        assert!(!error.contains("access-only"), "{error}");
+    }
+
+    #[test]
+    fn dry_runs_report_twitch_actions_like_executing_runs_without_network() {
+        use cooltek_sdk_service::Action;
+        let abort = Arc::new(AtomicBool::new(false));
+        let without = Dispatcher::new(
+            false,
+            None,
+            Arc::clone(&abort),
+            None,
+            None,
+            None,
+            Default::default(),
+            None,
+        );
+        assert_eq!(
+            without.unavailable(&Action::TwitchClearChat),
+            Some(TWITCH_UNAVAILABLE)
+        );
+        // With a client configured, a dry run plans the action without any I/O.
+        let twitch = TwitchClient::new(
+            TwitchClientId::parse("abc123").unwrap(),
+            TwitchToken::new("access-s3cret".into()).unwrap(),
+            TwitchToken::new("refresh-s3cret".into()).unwrap(),
+        );
+        let mut with = Dispatcher::new(
+            false,
+            None,
+            abort,
+            None,
+            None,
+            Some(twitch),
+            Default::default(),
+            None,
+        );
+        assert_eq!(with.unavailable(&Action::TwitchClearChat), None);
+        with.dispatch(&Action::TwitchClearChat).unwrap();
+    }
+
     #[test]
     fn the_streamlabs_token_follows_the_obs_password_on_stdin_and_is_never_logged() {
         let obs_endpoint = ObsEndpoint::parse("127.0.0.1:4455").unwrap();
@@ -1798,6 +2004,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Some(ObsClient::new(endpoint, None)),
             None,
+            None,
             Default::default(),
             None,
         );
@@ -1812,6 +2019,7 @@ mod tests {
             false,
             Some(mode),
             Arc::new(AtomicBool::new(false)),
+            None,
             None,
             None,
             Default::default(),
@@ -1835,6 +2043,7 @@ mod tests {
             false,
             None,
             Arc::clone(&abort),
+            None,
             None,
             None,
             Default::default(),
@@ -1862,6 +2071,7 @@ mod tests {
             abort,
             Some(ObsClient::new(endpoint, None)),
             Some(streamlabs),
+            None,
             Default::default(),
             None,
         );
@@ -1897,6 +2107,7 @@ mod tests {
             Arc::clone(&abort),
             None,
             None,
+            None,
             Default::default(),
             None,
         );
@@ -1911,6 +2122,7 @@ mod tests {
             false,
             None,
             abort,
+            None,
             None,
             None,
             Default::default(),
@@ -1950,6 +2162,7 @@ mod control_regressions {
             Some(mode.clone()),
             Arc::new(AtomicBool::new(false)),
             Some(ObsClient::new(endpoint, None)),
+            None,
             None,
             Default::default(),
             None,

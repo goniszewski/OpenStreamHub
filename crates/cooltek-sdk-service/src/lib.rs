@@ -22,6 +22,7 @@ pub mod macos;
 pub mod obs;
 pub mod plugin;
 pub mod streamlabs;
+pub mod twitch;
 
 pub use binding::{
     ActionDispatcher, BindingEngine, DeviceContext, DryRunDispatcher, ServiceState, TimerAlerter,
@@ -42,8 +43,8 @@ pub use profile::{
     Action, Binding, Condition, Gesture, MacroStep, MediaCommand, Modifier, ObsConfirm, ObsMediaOp,
     ObsMuteOp, ObsOutputOp, ObsRecordOp, ObsReplayBufferOp, ObsSwitchOp, Profile, ProfileDirection,
     ScreenBrightness, ServiceModule, StreamlabsAudioOp, StreamlabsVisibilityOp, SystemCommand,
-    TerminalApp, TimerSound, Variable, VariableKind, VariableValue, is_invisible_text_character,
-    validate_variable_name, variable_references,
+    TerminalApp, TimerSound, TwitchModeOp, Variable, VariableKind, VariableValue,
+    is_invisible_text_character, validate_variable_name, variable_references,
 };
 pub use timer::{
     Confirmation, RunningTimer, TimerAlert, TimerKey, TimerTable, TimerToggle, format_duration,

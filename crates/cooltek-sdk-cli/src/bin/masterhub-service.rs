@@ -858,6 +858,7 @@ enum Dispatcher {
 }
 
 impl Dispatcher {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         execute: bool,
         switchable: Option<Arc<AtomicBool>>,

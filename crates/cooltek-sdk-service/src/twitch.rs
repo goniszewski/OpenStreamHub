@@ -2113,7 +2113,7 @@ mod tests {
             ok(USER),
             status(
                 403,
-                r#"{"error":"Forbidden","status":403,"message":"missing scope access-token-s3cret-0123456789\n​bad"}"#,
+                "{\"error\":\"Forbidden\",\"status\":403,\"message\":\"missing scope access-token-s3cret-0123456789\\n\u{200b}bad\"}",
             ),
         ]);
         let error = client.run(&Action::TwitchClearChat).unwrap_err();

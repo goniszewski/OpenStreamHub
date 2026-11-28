@@ -290,7 +290,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 &mut io::stdin().lock(),
             )?;
             // The two token lines follow the Streamlabs token line on the same buffer.
-            let twitch = twitch_client(twitch_client_id, twitch_token_stdin, &mut io::stdin().lock())?;
+            let twitch = twitch_client(
+                twitch_client_id,
+                twitch_token_stdin,
+                &mut io::stdin().lock(),
+            )?;
             // After the password line, before any HID access: a pipe whose
             // writer is gone would stop the run as soon as it started.
             if exit_on_stdin_eof {
@@ -1648,7 +1652,13 @@ mod tests {
                 twitch_args(&["--twitch-client-id", good, "--twitch-token-stdin"]).unwrap();
             assert_eq!(parsed, (Some(good.to_string()), true));
         }
-        for bad in ["", "abc def", "abc;rm -rf /", "id/with/slash", &"x".repeat(65)] {
+        for bad in [
+            "",
+            "abc def",
+            "abc;rm -rf /",
+            "id/with/slash",
+            &"x".repeat(65),
+        ] {
             assert!(
                 twitch_args(&["--twitch-client-id", bad, "--twitch-token-stdin"]).is_err(),
                 "{bad:?}"
@@ -1659,24 +1669,30 @@ mod tests {
         assert!(twitch_args(&["--twitch-token-stdin"]).is_err());
         for smuggled in [
             &["--twitch-client-id", "abc123", "--twitch-token", "x"][..],
-            &["--twitch-client-id", "abc123", "--twitch-token-stdin=s3cret"][..],
+            &[
+                "--twitch-client-id",
+                "abc123",
+                "--twitch-token-stdin=s3cret",
+            ][..],
             &["--twitch-client-id=abc123", "--twitch-access-token", "x"][..],
         ] {
             assert!(twitch_args(smuggled).is_err(), "{smuggled:?}");
         }
         // All four secrets together parse, in their fixed order.
-        assert!(twitch_args(&[
-            "--obs-endpoint",
-            "127.0.0.1:4455",
-            "--obs-password-stdin",
-            "--streamlabs-endpoint",
-            "127.0.0.1:59650",
-            "--streamlabs-token-stdin",
-            "--twitch-client-id",
-            "abc123",
-            "--twitch-token-stdin",
-        ])
-        .is_ok());
+        assert!(
+            twitch_args(&[
+                "--obs-endpoint",
+                "127.0.0.1:4455",
+                "--obs-password-stdin",
+                "--streamlabs-endpoint",
+                "127.0.0.1:59650",
+                "--streamlabs-token-stdin",
+                "--twitch-client-id",
+                "abc123",
+                "--twitch-token-stdin",
+            ])
+            .is_ok()
+        );
     }
 
     #[test]

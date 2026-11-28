@@ -155,7 +155,12 @@ pub(crate) struct HttpResponse {
 impl fmt::Debug for HttpResponse {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The body can echo server text; never print it.
-        write!(formatter, "HttpResponse {{ status: {}, body: <{} bytes> }}", self.status, self.body.len())
+        write!(
+            formatter,
+            "HttpResponse {{ status: {}, body: <{} bytes> }}",
+            self.status,
+            self.body.len()
+        )
     }
 }
 
@@ -180,7 +185,10 @@ fn curl_config(request: &HttpRequest, client_id: &str, timeout: Duration) -> Str
     let mut config = String::with_capacity(512 + request.body.as_deref().map_or(0, str::len));
     config.push_str(&format!("url = \"{}\"\n", config_escape(&request.url)));
     config.push_str(&format!("request = \"{}\"\n", request.method));
-    config.push_str(&format!("header = \"Client-Id: {}\"\n", config_escape(client_id)));
+    config.push_str(&format!(
+        "header = \"Client-Id: {}\"\n",
+        config_escape(client_id)
+    ));
     if let Some((scheme, token)) = &request.auth {
         config.push_str(&format!(
             "header = \"Authorization: {scheme} {}\"\n",
@@ -361,8 +369,8 @@ impl TwitchToken {
                 "Twitch token must be nonempty and at most {MAX_TOKEN_BYTES} bytes"
             ));
         }
-        let token = String::from_utf8(bytes)
-            .map_err(|_| "Twitch token must be valid UTF-8".to_string())?;
+        let token =
+            String::from_utf8(bytes).map_err(|_| "Twitch token must be valid UTF-8".to_string())?;
         Self::new(token)
     }
 
@@ -447,7 +455,11 @@ impl TwitchClient {
 
     /// A client that can only run the device sign-in (no tokens yet).
     pub fn for_sign_in(client_id: TwitchClientId) -> Self {
-        Self::with_transport(client_id.clone(), None, Box::new(CurlTransport::new(client_id)))
+        Self::with_transport(
+            client_id.clone(),
+            None,
+            Box::new(CurlTransport::new(client_id)),
+        )
     }
 
     /// The client with a test transport and optional tokens. Tests only.
@@ -500,7 +512,10 @@ impl TwitchClient {
 
     /// Whether tokens are held, without reading them.
     pub fn is_signed_in(&self) -> bool {
-        self.tokens.lock().map(|held| held.is_some()).unwrap_or(false)
+        self.tokens
+            .lock()
+            .map(|held| held.is_some())
+            .unwrap_or(false)
     }
 
     /// The URL `twitch_open_last_clip` would open, when a clip was created
@@ -605,7 +620,10 @@ impl TwitchClient {
             deadline,
             user: None,
         };
-        let body = form(&[("client_id", self.client_id.as_str()), ("scope", SIGN_IN_SCOPES)]);
+        let body = form(&[
+            ("client_id", self.client_id.as_str()),
+            ("scope", SIGN_IN_SCOPES),
+        ]);
         let response = session.raw(HttpRequest {
             method: "POST",
             url: format!("{OAUTH}/device/code"),
@@ -1103,7 +1121,10 @@ fn set_chat_mode(
     extra: Option<(&'static str, Value)>,
 ) -> Result<(), String> {
     let (id, _) = session.user()?.clone();
-    let query = [("broadcaster_id", id.as_str()), ("moderator_id", id.as_str())];
+    let query = [
+        ("broadcaster_id", id.as_str()),
+        ("moderator_id", id.as_str()),
+    ];
     let target = match op {
         TwitchModeOp::On => true,
         TwitchModeOp::Off => false,
@@ -1151,7 +1172,10 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
             session.helix(
                 "DELETE",
                 "/moderation/chat",
-                &[("broadcaster_id", id.as_str()), ("moderator_id", id.as_str())],
+                &[
+                    ("broadcaster_id", id.as_str()),
+                    ("moderator_id", id.as_str()),
+                ],
                 None,
             )?;
             Ok(())
@@ -1175,12 +1199,13 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
             *op,
             Some(("slow_mode_wait_time", json!(duration_seconds))),
         ),
-        Action::TwitchSubscriberMode { op } => {
-            set_chat_mode(session, "subscriber_mode", *op, None)
-        }
+        Action::TwitchSubscriberMode { op } => set_chat_mode(session, "subscriber_mode", *op, None),
         Action::TwitchShieldMode { op } => {
             let (id, _) = session.user()?.clone();
-            let query = [("broadcaster_id", id.as_str()), ("moderator_id", id.as_str())];
+            let query = [
+                ("broadcaster_id", id.as_str()),
+                ("moderator_id", id.as_str()),
+            ];
             let target = match op {
                 TwitchModeOp::On => true,
                 TwitchModeOp::Off => false,
@@ -1224,7 +1249,9 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
                 // press without touching the channel.
                 let picked = items
                     .iter()
-                    .find(|item| item.get("name").and_then(Value::as_str) == Some(category.as_str()))
+                    .find(|item| {
+                        item.get("name").and_then(Value::as_str) == Some(category.as_str())
+                    })
                     .or_else(|| {
                         items.iter().find(|item| {
                             item.get("name")
@@ -1484,9 +1511,7 @@ mod tests {
         assert!(config.contains("url = \"https://api.twitch.tv/helix/chat/messages\"\n"));
         assert!(config.contains("request = \"POST\"\n"));
         assert!(config.contains(&format!("header = \"Client-Id: {CLIENT_ID}\"\n")));
-        assert!(config.contains(&format!(
-            "header = \"Authorization: Bearer {ACCESS}\"\n"
-        )));
+        assert!(config.contains(&format!("header = \"Authorization: Bearer {ACCESS}\"\n")));
         assert!(config.contains("header = \"Content-Type: application/json\"\n"));
         let body = r#"{"message":"say \"hi\"\now"}"#;
         assert!(config.contains(&format!("data = \"{}\"\n", config_escape(body))));
@@ -1578,7 +1603,8 @@ mod tests {
         };
         let write = status(200, r#"{"data":[{}]}"#);
         // toggle flips what the read saw.
-        let (client, transport) = make_client(vec![ok(USER), settings("emote_mode", false), write.clone()]);
+        let (client, transport) =
+            make_client(vec![ok(USER), settings("emote_mode", false), write.clone()]);
         client
             .run(&Action::TwitchEmoteMode {
                 op: TwitchModeOp::Toggle,
@@ -1616,7 +1642,8 @@ mod tests {
             assert_eq!(seen[1].body.as_deref(), Some(expected));
         }
         // slow toggle reads slow_mode and writes the wait time.
-        let (client, transport) = make_client(vec![ok(USER), settings("slow_mode", true), write.clone()]);
+        let (client, transport) =
+            make_client(vec![ok(USER), settings("slow_mode", true), write.clone()]);
         client
             .run(&Action::TwitchSlowMode {
                 op: TwitchModeOp::Toggle,
@@ -1655,7 +1682,9 @@ mod tests {
         assert_eq!(seen[1].method, "GET");
         assert_eq!(
             seen[1].url,
-            format!("{HELIX}/moderation/shield_mode?broadcaster_id=141981764&moderator_id=141981764")
+            format!(
+                "{HELIX}/moderation/shield_mode?broadcaster_id=141981764&moderator_id=141981764"
+            )
         );
         assert_eq!(seen[2].method, "PUT");
         assert_eq!(seen[2].body.as_deref(), Some(r#"{"is_active":true}"#));
@@ -1678,9 +1707,7 @@ mod tests {
             ok(r#"{"data":[{"length":60,"message":"midroll","retry_after":0}]}"#),
         ]);
         client
-            .run(&Action::TwitchPlayAd {
-                length_seconds: 60,
-            })
+            .run(&Action::TwitchPlayAd { length_seconds: 60 })
             .unwrap();
         let seen = seen_of(&transport);
         assert_eq!(seen[1].method, "POST");
@@ -1697,9 +1724,7 @@ mod tests {
             ),
         ]);
         let error = client
-            .run(&Action::TwitchPlayAd {
-                length_seconds: 30,
-            })
+            .run(&Action::TwitchPlayAd { length_seconds: 30 })
             .unwrap_err();
         assert!(error.contains("HTTP 400"), "{error}");
         assert!(error.contains("not live"), "{error}");
@@ -1728,7 +1753,9 @@ mod tests {
                 401,
                 r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#,
             ),
-            ok(r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":14820,"token_type":"bearer"}"#),
+            ok(
+                r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":14820,"token_type":"bearer"}"#,
+            ),
             status(204, ""),
         ]);
         client.run(&Action::TwitchClearChat).unwrap();
@@ -1741,12 +1768,16 @@ mod tests {
                 ("GET", format!("{HELIX}/users")),
                 (
                     "DELETE",
-                    format!("{HELIX}/moderation/chat?broadcaster_id=141981764&moderator_id=141981764")
+                    format!(
+                        "{HELIX}/moderation/chat?broadcaster_id=141981764&moderator_id=141981764"
+                    )
                 ),
                 ("POST", format!("{OAUTH}/token")),
                 (
                     "DELETE",
-                    format!("{HELIX}/moderation/chat?broadcaster_id=141981764&moderator_id=141981764")
+                    format!(
+                        "{HELIX}/moderation/chat?broadcaster_id=141981764&moderator_id=141981764"
+                    )
                 ),
             ]
         );
@@ -1793,7 +1824,11 @@ mod tests {
         assert!(error.contains("refresh"), "{error}");
         assert!(error.contains("HTTP 401"), "{error}");
         assert_no_secret(&error);
-        assert_eq!(seen_of(&transport).len(), 3, "no retry after a failed refresh");
+        assert_eq!(
+            seen_of(&transport).len(),
+            3,
+            "no retry after a failed refresh"
+        );
     }
 
     #[test]
@@ -1870,7 +1905,9 @@ mod tests {
 
         let (client, transport) = make_client(vec![
             ok(USER),
-            ok(r#"{"data":[{"id":"AgreeableSnappyClip-xyz","edit_url":"https://clips.twitch.tv/AgreeableSnappyClip-xyz/edit"}]}"#),
+            ok(
+                r#"{"data":[{"id":"AgreeableSnappyClip-xyz","edit_url":"https://clips.twitch.tv/AgreeableSnappyClip-xyz/edit"}]}"#,
+            ),
         ]);
         assert_eq!(client.last_clip_url(), None);
         client.run(&Action::TwitchCreateClip).unwrap();
@@ -1902,7 +1939,10 @@ mod tests {
             ),
         ]);
         let error = client.run(&Action::TwitchCreateClip).unwrap_err();
-        assert!(error.contains("not live") || error.contains("HTTP 400"), "{error}");
+        assert!(
+            error.contains("not live") || error.contains("HTTP 400"),
+            "{error}"
+        );
         assert_eq!(client.last_clip_url(), None);
     }
 
@@ -1991,9 +2031,16 @@ mod tests {
     #[test]
     fn device_sign_in_starts_and_polls_without_tokens() {
         let transport = Arc::new(Mutex::new(FakeTransport::new(vec![
-            ok(r#"{"device_code":"dc-s3cret","user_code":"ABCD-1234","verification_uri":"https://www.twitch.tv/activate","expires_in":1800,"interval":5}"#),
-            status(400, r#"{"error":"authorization_pending","message":"pending","status":400}"#),
-            ok(r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":14820,"scope":["user:write:chat"],"token_type":"bearer"}"#),
+            ok(
+                r#"{"device_code":"dc-s3cret","user_code":"ABCD-1234","verification_uri":"https://www.twitch.tv/activate","expires_in":1800,"interval":5}"#,
+            ),
+            status(
+                400,
+                r#"{"error":"authorization_pending","message":"pending","status":400}"#,
+            ),
+            ok(
+                r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":14820,"scope":["user:write:chat"],"token_type":"bearer"}"#,
+            ),
         ])));
         let client = TwitchClient::with_transport(
             TwitchClientId::new(CLIENT_ID.into()).unwrap(),
@@ -2029,16 +2076,16 @@ mod tests {
         assert_eq!(seen[0].auth_scheme, None);
         assert_eq!(
             seen[0].body.as_deref(),
-            Some(
-                format!("client_id={CLIENT_ID}&scope={}", url_encode(SIGN_IN_SCOPES)).as_str()
-            )
+            Some(format!("client_id={CLIENT_ID}&scope={}", url_encode(SIGN_IN_SCOPES)).as_str())
         );
         // The poll carries the device code in the form body, never in argv.
-        assert!(seen[1]
-            .body
-            .as_deref()
-            .unwrap()
-            .contains("device_code=dc-s3cret"));
+        assert!(
+            seen[1]
+                .body
+                .as_deref()
+                .unwrap()
+                .contains("device_code=dc-s3cret")
+        );
     }
 
     #[test]
@@ -2053,9 +2100,11 @@ mod tests {
             format!("{HELIX}/search/categories?query=just%20chat")
         );
         assert!(client.list_categories("").is_err());
-        assert!(client
-            .list_categories(&"x".repeat(MAX_CATEGORY_QUERY_BYTES + 1))
-            .is_err());
+        assert!(
+            client
+                .list_categories(&"x".repeat(MAX_CATEGORY_QUERY_BYTES + 1))
+                .is_err()
+        );
     }
 
     #[test]

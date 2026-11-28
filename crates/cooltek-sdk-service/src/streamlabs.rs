@@ -12,7 +12,12 @@
 //! raw WebSocket endpoint that SockJS servers expose next to their framed
 //! transports, `/api/websocket`, and sends plain JSON-RPC text frames. Path
 //! and framing live only in [`API_PATH`] and [`rpc_message`]; nothing has
-//! been checked against a real Streamlabs Desktop yet.
+//! been checked against a real Streamlabs Desktop yet. Current state of that
+//! question: Node `sockjs` (Streamlabs Desktop's server) is expected to serve
+//! the raw endpoint at `<prefix>/websocket`, hence `/api/websocket`, but this
+//! has not been confirmed; [`StreamlabsClient::probe`] ("Test connection") is
+//! the connection check, and if the raw endpoint turns out to be absent the
+//! SockJS XHR-streaming/polling framing is needed instead.
 //!
 //! Security properties, as for OBS:
 //!
@@ -27,7 +32,9 @@
 //!   action shares one deadline (at most [`DEFAULT_TIMEOUT`]), lists are at
 //!   most [`crate::obs::MAX_LISTED_NAMES`] long and resource ids at most
 //!   [`MAX_RESOURCE_BYTES`]. Server text in an error is sanitized and only
-//!   shown for a request that carried no arguments.
+//!   shown for a service request that carried no arguments; a request on a
+//!   resource id or with arguments never shows it, so neither an id nor the
+//!   token can reach a log or a diagnostic through a reply.
 //! - **Names are data.** Scenes, collections, items and audio sources are
 //!   matched by exact name against what Streamlabs lists on the same
 //!   connection; only the ids and resource ids Streamlabs returned are sent
@@ -378,14 +385,40 @@ impl Session<'_> {
         }
     }
 
-    /// Calls `method` on `resource` and returns its `result`. Messages
-    /// without an id (events, promise results) are skipped. A method that
-    /// returns a promise answers with a `SUBSCRIPTION` object, returned as is.
+    /// Calls `method` on a fixed service `resource` and returns its `result`.
+    /// Messages without an id (events, promise results) are skipped. A method
+    /// that returns a promise answers with a `SUBSCRIPTION` object, returned
+    /// as is. The reply's error text is shown only when the request carried no
+    /// arguments: with arguments the server may repeat them, and the auth
+    /// request carries the token.
     fn call(
         &mut self,
         resource: &str,
         method: &'static str,
         args: &[Value],
+    ) -> Result<Value, String> {
+        self.call_inner(resource, method, args, args.is_empty())
+    }
+
+    /// Calls `method` on a `resourceId` Streamlabs returned, like
+    /// [`Session::call`], but the reply's error text is never shown: the id is
+    /// an internal identifier that must stay out of logs and diagnostics, and
+    /// a reply may repeat it even when the request carried no arguments.
+    fn call_on_id(
+        &mut self,
+        resource: &str,
+        method: &'static str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        self.call_inner(resource, method, args, false)
+    }
+
+    fn call_inner(
+        &mut self,
+        resource: &str,
+        method: &'static str,
+        args: &[Value],
+        show_text: bool,
     ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -398,7 +431,7 @@ impl Session<'_> {
             match message.get("id") {
                 None | Some(Value::Null) => continue,
                 Some(answer) if answer.as_u64() == Some(id) => {
-                    return check_response(&message, method, args.is_empty());
+                    return check_response(&message, method, show_text);
                 }
                 Some(_) => return Err("Streamlabs answered a different request".into()),
             }
@@ -413,8 +446,10 @@ fn check_response(message: &Value, method: &str, show_text: bool) -> Result<Valu
             .get("code")
             .and_then(Value::as_i64)
             .map_or_else(|| "no code".to_string(), |code| format!("code {code}"));
-        // A request with arguments may carry an id Streamlabs repeats, and
-        // the auth request carries the token: its text is never shown.
+        // The caller decides whether the text is safe to show: only a service
+        // request with no arguments shows it, sanitized. A request on a
+        // resource id or with arguments never does: the reply may repeat an
+        // id, and the auth request carries the token.
         let text = match error.get("message").and_then(Value::as_str) {
             Some(text) if show_text => format!(": {}", obs::sanitize(text)),
             _ => String::new(),
@@ -532,7 +567,7 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
             };
             for item in items {
                 let resource = id_field(item, "resourceId")?;
-                session.call(&resource, "setVisibility", &[json!(visible)])?;
+                session.call_on_id(&resource, "setVisibility", &[json!(visible)])?;
             }
             Ok(())
         }
@@ -541,19 +576,19 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
             let source = named(listed(&sources, "audio sources")?, source, "audio source")?;
             let resource = id_field(source, "resourceId")?;
             match op {
-                StreamlabsAudioOp::Set(percent) => session.call(
+                StreamlabsAudioOp::Set(percent) => session.call_on_id(
                     &resource,
                     "setDeflection",
                     &[json!(f64::from(*percent) / 100.0)],
                 ),
                 StreamlabsAudioOp::Adjust(step) => {
-                    let model = session.call(&resource, "getModel", &[])?;
+                    let model = session.call_on_id(&resource, "getModel", &[])?;
                     let current = model
                         .pointer("/fader/deflection")
                         .and_then(Value::as_f64)
                         .filter(|value| value.is_finite())
                         .ok_or("Streamlabs response has no fader deflection")?;
-                    session.call(
+                    session.call_on_id(
                         &resource,
                         "setDeflection",
                         &[json!(adjusted_deflection(current, *step))],
@@ -564,10 +599,10 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
                         ObsMuteOp::Mute => true,
                         ObsMuteOp::Unmute => false,
                         ObsMuteOp::Toggle => {
-                            !flag(&session.call(&resource, "getModel", &[])?, "muted")?
+                            !flag(&session.call_on_id(&resource, "getModel", &[])?, "muted")?
                         }
                     };
-                    session.call(&resource, "setMuted", &[json!(muted)])
+                    session.call_on_id(&resource, "setMuted", &[json!(muted)])
                 }
             }
             .map(drop)
@@ -1387,6 +1422,46 @@ mod tests {
             error.ends_with("Streamlabs refused makeSceneActive (code -32000)"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_refused_call_on_a_resource_id_never_shows_the_reply_text() {
+        // getModel carries no arguments, but its resource is an id Streamlabs
+        // may repeat in the error: that text stays out of logs and diagnostics.
+        for action in [
+            audio_action(StreamlabsAudioOp::Adjust(5)),
+            audio_action(StreamlabsAudioOp::Mute(ObsMuteOp::Toggle)),
+        ] {
+            let (result, _) = run(
+                action,
+                vec![
+                    ok(audio()),
+                    Reply::Error(-32000, "AudioSource[\"mic\"] is not ready"),
+                ],
+            );
+            let error = result.unwrap_err();
+            assert!(
+                error.ends_with("Streamlabs refused getModel (code -32000)"),
+                "{error}"
+            );
+            assert!(!error.contains("AudioSource"), "{error}");
+            assert!(!error.contains("mic"), "{error}");
+        }
+        // A visibility write on an item resource, too.
+        let (result, _) = run(
+            visibility("Camera", StreamlabsVisibilityOp::Show),
+            vec![
+                ok(scenes()),
+                Reply::Error(-32000, "SceneItem[\"a\",\"i1\"] vanished"),
+            ],
+        );
+        let error = result.unwrap_err();
+        assert!(
+            error.ends_with("Streamlabs refused setVisibility (code -32000)"),
+            "{error}"
+        );
+        assert!(!error.contains("SceneItem"), "{error}");
+        assert!(!error.contains("i1"), "{error}");
     }
 
     #[test]

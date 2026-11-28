@@ -46,21 +46,12 @@ const MAX_FILE_BYTES: usize = 4 * 1024;
 const FILE_NAME: &str = "twitch-settings.json";
 
 /// The stored setting. Off by default, no client id.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TwitchSettings {
     pub enabled: bool,
     /// The user's own Twitch application client id; empty when not set.
     pub client_id: String,
-}
-
-impl Default for TwitchSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            client_id: String::new(),
-        }
-    }
 }
 
 impl TwitchSettings {

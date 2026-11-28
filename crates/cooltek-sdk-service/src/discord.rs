@@ -2,16 +2,20 @@
 //! nothing in `profile.rs` or `host/mod.rs` calls this yet.
 //!
 //! Discord's desktop client exposes a local RPC server on a unix socket,
-//! `${TMPDIR}/discord-ipc-{0..9}` (`/tmp` when `TMPDIR` is unset). Every
-//! frame is 8 bytes of header — little-endian `u32` opcode, little-endian
-//! `u32` payload length — followed by a UTF-8 JSON payload. There is no TLS
-//! and no async runtime here: like [`crate::obs`], the framing is hand-written
-//! over a plain [`UnixStream`], with per-call deadlines enforced through
-//! socket read/write timeouts.
+//! `discord-ipc-{0..9}` in the first of `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`,
+//! `TEMP` that is set (Discord's documented resolution order on Linux/macOS),
+//! falling back to `/tmp`. Every frame is 8 bytes of header — little-endian
+//! `u32` opcode, little-endian `u32` payload length — followed by a UTF-8 JSON
+//! payload. There is no TLS and no async runtime here: like [`crate::obs`],
+//! the framing is hand-written over a plain [`UnixStream`], with per-call
+//! deadlines enforced through socket read/write timeouts.
 //!
 //! The flow is: [`OP_HANDSHAKE`] with `{"v":1,"client_id":...}`, answered by a
-//! `DISPATCH`/`READY` frame; then [`CMD_AUTHORIZE`] with the OAuth2 code and
-//! scopes (or [`CMD_AUTHENTICATE`] with an access token obtained over REST);
+//! `DISPATCH`/`READY` frame; then [`CMD_AUTHORIZE`] with `client_id` and
+//! `scopes` (Discord shows an in-app modal and returns an OAuth2 `code` in the
+//! reply `data`, to be exchanged at `https://discord.com/api/oauth2/token` —
+//! that remote exchange is out of scope for this module), or with a `code`
+//! already in hand; then [`CMD_AUTHENTICATE`] with the resulting access token;
 //! then commands such as [`CMD_GET_VOICE_SETTINGS`] and
 //! [`CMD_SET_VOICE_SETTINGS`], each a [`OP_FRAME`] with a `cmd`, `args` and a
 //! `nonce` that the reply echoes.
@@ -19,19 +23,22 @@
 //! # Two design quirks this client is built around
 //!
 //! - **Only one app may hold voice settings at a time, and the settings revert
-//!   when the controlling app disconnects.** A second app connected
-//!   concurrently loses the ability to change them, and a key press that
-//!   changes mute is reverted as soon as our connection closes. The
-//!   OBS/Streamlabs model of one short connection per action therefore does
-//!   **not** work for Discord: a future integration must keep one long-lived,
-//!   authenticated connection for the life of the service. This client is
-//!   shaped for that — [`DiscordIpcClient::connect`] opens the socket once and
-//!   every command method reuses it — but it is not wired into action dispatch
-//!   yet.
-//! - **Volumes are clamped to 0..=200** (percent; 200 is 200 %), on both the
-//!   device volumes ([`DiscordIpcClient::set_input_volume`],
-//!   [`DiscordIpcClient::set_output_volume`]) and the per-user volume
-//!   ([`DiscordIpcClient::set_user_voice_settings`]). See [`clamp_volume`].
+//!   when the controlling app disconnects.** Discord's RPC docs: "we only
+//!   support a single modifier of voice settings at a time over RPC … Settings
+//!   reset to what they were before being changed after the controlling app
+//!   disconnects." A second app connected concurrently loses the ability to
+//!   change them, and a key press that changes mute is reverted as soon as our
+//!   connection closes. The OBS/Streamlabs model of one short connection per
+//!   action therefore does **not** work for Discord: a future integration must
+//!   keep one long-lived, authenticated connection for the life of the service.
+//!   This client is shaped for that — [`DiscordIpcClient::connect`] opens the
+//!   socket once and every command method reuses it — but it is not wired into
+//!   action dispatch yet.
+//! - **Volumes are clamped to Discord's documented ranges**: the output device
+//!   volume and the per-user volume to 0..=[`MAX_VOLUME`] (200 %), the input
+//!   device volume to 0..=[`MAX_INPUT_VOLUME`] (100 %). See [`clamp_volume`].
+//!   (The official MasterHUB app clamps both device volumes to 0..=200; the
+//!   RPC docs cap the input volume at 100.)
 //!
 //! # Security properties
 //!
@@ -70,7 +77,9 @@ pub const OP_PING: u32 = 3;
 /// Opcode of a pong, the answer to [`OP_PING`].
 pub const OP_PONG: u32 = 4;
 
-/// Command: exchange an OAuth2 `code` for an access token.
+/// Command: authorize the app with `client_id` + `scopes`; the reply `data`
+/// holds an OAuth2 `code` (or, in the legacy form, an `access_token` when a
+/// `code` was sent in the args).
 pub const CMD_AUTHORIZE: &str = "AUTHORIZE";
 /// Command: log in with an access token obtained over REST.
 pub const CMD_AUTHENTICATE: &str = "AUTHENTICATE";
@@ -99,8 +108,14 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 /// Lowest volume Discord accepts, in percent.
 pub const MIN_VOLUME: u32 = 0;
-/// Highest volume Discord accepts, in percent (200 %).
+/// Highest volume Discord accepts for the output device and per-user volumes,
+/// in percent (200 %).
 pub const MAX_VOLUME: u32 = 200;
+/// Highest input device volume Discord accepts, in percent (the RPC docs cap
+/// the input volume at 100, below the output's 200).
+pub const MAX_INPUT_VOLUME: u32 = 100;
+/// Pan is clamped to 0.0..=[`MAX_PAN`] per side.
+pub const MAX_PAN: f64 = 1.0;
 /// Largest accepted snowflake id (client, guild, channel, user), in UTF-8 bytes.
 pub const MAX_ID_BYTES: usize = 32;
 /// Largest accepted OAuth code or access token, in UTF-8 bytes.
@@ -113,16 +128,29 @@ const POLL: Duration = Duration::from_millis(50);
 /// Frames skipped while waiting for one reply (pings, dispatches, foreign nonces).
 const MAX_SKIPPED_FRAMES: usize = 16;
 
-/// A Discord volume in percent, held between [`MIN_VOLUME`] and [`MAX_VOLUME`].
+/// A Discord volume in percent, held between [`MIN_VOLUME`] and [`MAX_VOLUME`]
+/// (output device and per-user volume).
 pub fn clamp_volume(volume: u32) -> u32 {
     volume.clamp(MIN_VOLUME, MAX_VOLUME)
 }
 
+/// An input device volume in percent, held between [`MIN_VOLUME`] and
+/// [`MAX_INPUT_VOLUME`].
+pub fn clamp_input_volume(volume: u32) -> u32 {
+    volume.clamp(MIN_VOLUME, MAX_INPUT_VOLUME)
+}
+
+/// One side of a stereo pan, held between 0.0 and [`MAX_PAN`].
+pub fn clamp_pan(pan: f64) -> f64 {
+    pan.clamp(0.0, MAX_PAN)
+}
+
 /// The candidate socket paths of the running Discord client, in probe order:
-/// `${TMPDIR}/discord-ipc-0` .. `discord-ipc-9` (`/tmp` when `TMPDIR` is unset
-/// or not absolute).
+/// `discord-ipc-0` .. `discord-ipc-9` in the first of `XDG_RUNTIME_DIR`,
+/// `TMPDIR`, `TMP`, `TEMP` that is set and absolute (Discord's documented
+/// resolution order on Linux/macOS), or `/tmp` when none is.
 pub fn socket_paths() -> Vec<PathBuf> {
-    socket_paths_in(&tmpdir())
+    socket_paths_in(&ipc_dir())
 }
 
 /// The candidate socket paths inside one directory, `discord-ipc-0` ..
@@ -133,10 +161,14 @@ pub fn socket_paths_in(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn tmpdir() -> PathBuf {
-    std::env::var_os("TMPDIR")
+/// Discord's IPC prefix directory: the first of `XDG_RUNTIME_DIR`, `TMPDIR`,
+/// `TMP`, `TEMP` that is set and absolute, else `/tmp`.
+fn ipc_dir() -> PathBuf {
+    ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
+        .iter()
+        .filter_map(std::env::var_os)
         .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
+        .find(|dir| dir.is_absolute())
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
@@ -207,10 +239,11 @@ pub struct DiscordIpcClient {
 }
 
 impl DiscordIpcClient {
-    /// Connects to the first present `${TMPDIR}/discord-ipc-{0..9}` socket.
-    /// Fails when Discord is not running (no socket accepts).
+    /// Connects to the first present `discord-ipc-{0..9}` socket in Discord's
+    /// IPC prefix directory (see [`socket_paths`]). Fails when Discord is not
+    /// running (no socket accepts).
     pub fn connect() -> Result<Self, String> {
-        Self::connect_in(&tmpdir())
+        Self::connect_in(&ipc_dir())
     }
 
     /// Connects to one specific socket path. Used by `connect` for each
@@ -279,25 +312,31 @@ impl DiscordIpcClient {
         Ok(message.get("data").cloned().unwrap_or(Value::Null))
     }
 
-    /// Exchanges the OAuth2 `code` for an access token (`AUTHORIZE` with
-    /// `client_id`, `code` and `scopes`). Returns the reply `data`, which holds
-    /// `access_token`. The code is never part of an error.
-    pub fn authorize(&mut self, code: &str, scopes: &[&str]) -> Result<Value, String> {
+    /// `AUTHORIZE` with `client_id` and `scopes`. With `code: None` — the
+    /// documented flow — Discord pops an in-app modal asking the user to
+    /// authorize the app and returns an OAuth2 `code` in the reply `data`, to
+    /// be exchanged at `https://discord.com/api/oauth2/token` (that remote
+    /// exchange, and whether it needs a `client_secret` or works with PKCE, is
+    /// out of scope here) before [`DiscordIpcClient::authenticate`]. With
+    /// `Some(code)` the legacy form sends the code in the args directly.
+    /// Returns the reply `data`. The code is never part of an error.
+    pub fn authorize(&mut self, code: Option<&str>, scopes: &[&str]) -> Result<Value, String> {
         let client_id = self
             .client_id
             .clone()
             .ok_or("call handshake before authorize")?;
-        validate_code(code)?;
+        let mut args = json!({"client_id": client_id, "scopes": scopes});
+        if let Some(code) = code {
+            validate_code(code)?;
+            args["code"] = json!(code);
+        }
         if scopes.is_empty() {
             return Err("authorize needs at least one scope".into());
         }
         for scope in scopes {
             validate_scope(scope)?;
         }
-        self.command(
-            CMD_AUTHORIZE,
-            json!({"client_id": client_id, "code": code, "scopes": scopes}),
-        )
+        self.command(CMD_AUTHORIZE, args)
     }
 
     /// Logs in with an access token obtained over REST (`AUTHENTICATE`).
@@ -335,19 +374,18 @@ impl DiscordIpcClient {
     }
 
     /// `SET_VOICE_SETTINGS` with `settings` as the args, e.g.
-    /// `{"mute":true,"deaf":false}`. Discord merges nothing — send the fields
-    /// you mean to change; read first with [`DiscordIpcClient::get_voice_settings`]
-    /// if the others must be preserved. Remember: **the change is reverted
-    /// when this connection closes**, so a real integration must keep the
-    /// connection open.
+    /// `{"mute":true,"deaf":false}`. All args are optional fields of the voice
+    /// settings object, so send only what should change. Remember: **the
+    /// change is reverted when this connection closes**, so a real integration
+    /// must keep the connection open.
     pub fn set_voice_settings(&mut self, settings: Value) -> Result<Value, String> {
         self.command(CMD_SET_VOICE_SETTINGS, settings)
     }
 
     /// `SET_VOICE_SETTINGS {"input":{"volume":v}}`, with `v` clamped to
-    /// 0..=[`MAX_VOLUME`].
+    /// 0..=[`MAX_INPUT_VOLUME`] (the RPC docs cap the input volume at 100).
     pub fn set_input_volume(&mut self, volume: u32) -> Result<Value, String> {
-        self.set_voice_settings(json!({"input": {"volume": clamp_volume(volume)}}))
+        self.set_voice_settings(json!({"input": {"volume": clamp_input_volume(volume)}}))
     }
 
     /// `SET_VOICE_SETTINGS {"output":{"volume":v}}`, with `v` clamped to
@@ -356,8 +394,11 @@ impl DiscordIpcClient {
         self.set_voice_settings(json!({"output": {"volume": clamp_volume(volume)}}))
     }
 
-    /// `SELECT_VOICE_CHANNEL {"channel_id":id,"force":force}`. Discord intends
-    /// `force` only for users who approved being moved.
+    /// `SELECT_VOICE_CHANNEL {"channel_id":id,"force":force}` to join a voice
+    /// channel. Per Discord's docs, `force` should only be set when the user is
+    /// already in a voice channel and has approved being moved by the app;
+    /// otherwise Discord answers with error code 5003. (`channel_id: null`
+    /// would leave the channel; this method only joins.)
     pub fn select_voice_channel(&mut self, channel_id: &str, force: bool) -> Result<Value, String> {
         validate_id("channel id", channel_id)?;
         self.command(
@@ -372,28 +413,34 @@ impl DiscordIpcClient {
         self.command(CMD_SELECT_TEXT_CHANNEL, json!({"channel_id": channel_id}))
     }
 
-    /// `SET_USER_VOICE_SETTINGS {"user_id":id,"volume":v,"mute":m}`, with `v`
-    /// clamped to 0..=[`MAX_VOLUME`].
+    /// `SET_USER_VOICE_SETTINGS {"user_id":id,"volume":v,"mute":m,"pan":p}`:
+    /// a per-user volume (clamped to 0..=[`MAX_VOLUME`]), mute, and optional
+    /// stereo pan `{"left":l,"right":r}` with each side clamped to
+    /// 0.0..=[`MAX_PAN`].
     pub fn set_user_voice_settings(
         &mut self,
         user_id: &str,
         volume: u32,
         mute: bool,
+        pan: Option<(f64, f64)>,
     ) -> Result<Value, String> {
         validate_id("user id", user_id)?;
-        self.command(
-            CMD_SET_USER_VOICE_SETTINGS,
-            json!({"user_id": user_id, "volume": clamp_volume(volume), "mute": mute}),
-        )
+        let mut args = json!({"user_id": user_id, "volume": clamp_volume(volume), "mute": mute});
+        if let Some((left, right)) = pan {
+            args["pan"] = json!({"left": clamp_pan(left), "right": clamp_pan(right)});
+        }
+        self.command(CMD_SET_USER_VOICE_SETTINGS, args)
     }
 
-    /// `GET_GUILDS`: the user's guilds, for the editor pickers. Unapproved apps
-    /// are limited to 10 guilds and 10 channels.
+    /// `GET_GUILDS`: the user's guilds, for the editor pickers. The reply
+    /// `data` is `{"guilds": [...]}`. Unapproved apps are limited to 10 guilds
+    /// and 10 channels.
     pub fn get_guilds(&mut self) -> Result<Value, String> {
         self.command(CMD_GET_GUILDS, json!({}))
     }
 
-    /// `GET_CHANNELS {"guild_id":id}`: one guild's channels.
+    /// `GET_CHANNELS {"guild_id":id}`: one guild's channels. The reply `data`
+    /// is `{"channels": [...]}`.
     pub fn get_channels(&mut self, guild_id: &str) -> Result<Value, String> {
         validate_id("guild id", guild_id)?;
         self.command(CMD_GET_CHANNELS, json!({"guild_id": guild_id}))
@@ -552,15 +599,14 @@ fn rpc_error(what: &str, message: &Value) -> String {
     format!("Discord refused {what} (code {code}){}", error_reason(code))
 }
 
-/// The fixed reason for an RPC error code, when known; unknown codes show as
-/// the number only.
+/// The fixed reason for an RPC error code, but only for the codes Discord's
+/// RPC page states in prose; the full table is not reproduced here because the
+/// same numbers mean different things on close frames and command errors.
+/// Unknown codes show as the number only.
 fn error_reason(code: u64) -> &'static str {
     match code {
-        4000 => ": invalid client id",
-        4001 => ": invalid origin",
-        4002 => ": rate limited",
-        4003 => ": invalid OAuth token",
-        4004 => ": invalid user",
+        4006 => ": not authenticated (authorize or authenticate first)",
+        5003 => ": already in a voice channel",
         _ => "",
     }
 }
@@ -770,12 +816,22 @@ mod tests {
     // ---- Validation, without any I/O ----
 
     #[test]
-    fn volumes_are_clamped_to_0_through_200() {
+    fn volumes_and_pan_are_clamped_to_discords_ranges() {
+        // Output device and per-user volume: 0..=200.
         assert_eq!(clamp_volume(0), 0);
         assert_eq!(clamp_volume(100), 100);
         assert_eq!(clamp_volume(200), 200);
         assert_eq!(clamp_volume(201), 200);
         assert_eq!(clamp_volume(u32::MAX), 200);
+        // Input device volume: 0..=100 per the RPC docs.
+        assert_eq!(clamp_input_volume(0), 0);
+        assert_eq!(clamp_input_volume(100), 100);
+        assert_eq!(clamp_input_volume(150), 100);
+        assert_eq!(clamp_input_volume(u32::MAX), 100);
+        // Pan per side: 0.0..=1.0.
+        assert_eq!(clamp_pan(-0.5), 0.0);
+        assert_eq!(clamp_pan(0.5), 0.5);
+        assert_eq!(clamp_pan(2.0), 1.0);
     }
 
     #[test]
@@ -874,17 +930,21 @@ mod tests {
                     peer,
                     CMD_GET_GUILDS,
                     &nonce,
-                    json!([{"id":"555","name":"Stream Crew"}]),
+                    json!({"guilds":[{"id":"555","name":"Stream Crew"}]}),
                 );
             },
             |client| {
                 assert!(
-                    client.path().ends_with("discord-ipc-test-ipc")
-                        || client.path().file_name().is_some()
+                    client
+                        .path()
+                        .to_string_lossy()
+                        .contains("osh-discord-test-")
                 );
                 let ready = client.handshake(CLIENT_ID).unwrap();
                 assert_eq!(ready["v"], json!(RPC_VERSION));
-                let auth = client.authorize(CODE, &["rpc", "rpc.voice.write"]).unwrap();
+                let auth = client
+                    .authorize(Some(CODE), &["rpc", "rpc.voice.write"])
+                    .unwrap();
                 assert_eq!(auth["access_token"], json!(TOKEN));
                 let voice = client.get_voice_settings().unwrap();
                 assert_eq!(voice["mute"], json!(false));
@@ -893,7 +953,7 @@ mod tests {
                 assert_eq!(set["output"]["volume"], json!(200));
                 client.select_voice_channel("999888777", true).unwrap();
                 let guilds = client.get_guilds().unwrap();
-                assert_eq!(guilds[0]["name"], json!("Stream Crew"));
+                assert_eq!(guilds["guilds"][0]["name"], json!("Stream Crew"));
             },
         );
         let commands = seen.commands();
@@ -940,9 +1000,13 @@ mod tests {
                 assert_eq!(args, json!({"channel_id":"123456"}));
                 reply(peer, CMD_SELECT_TEXT_CHANNEL, &nonce, Value::Null);
 
-                // set_user_voice_settings clamps the volume to 200.
+                // set_user_voice_settings clamps the volume to 200 and the pan
+                // to 0..=1 per side.
                 let (args, nonce) = expect_command(peer, seen, CMD_SET_USER_VOICE_SETTINGS);
-                assert_eq!(args, json!({"user_id":"42","volume":200,"mute":true}));
+                assert_eq!(
+                    args,
+                    json!({"user_id":"42","volume":200,"mute":true,"pan":{"left":1.0,"right":0.0}})
+                );
                 reply(peer, CMD_SET_USER_VOICE_SETTINGS, &nonce, Value::Null);
 
                 let (args, nonce) = expect_command(peer, seen, CMD_GET_CHANNELS);
@@ -951,16 +1015,17 @@ mod tests {
                     peer,
                     CMD_GET_CHANNELS,
                     &nonce,
-                    json!([{"id":"123456","name":"general","type":0}]),
+                    json!({"channels":[{"id":"123456","name":"general","type":0}]}),
                 );
 
+                // set_input_volume(150) must clamp to the input max of 100.
                 let (args, nonce) = expect_command(peer, seen, CMD_SET_VOICE_SETTINGS);
-                assert_eq!(args, json!({"input":{"volume":0}}));
+                assert_eq!(args, json!({"input":{"volume":100}}));
                 reply(
                     peer,
                     CMD_SET_VOICE_SETTINGS,
                     &nonce,
-                    json!({"input":{"volume":0}}),
+                    json!({"input":{"volume":100}}),
                 );
             },
             |client| {
@@ -968,11 +1033,13 @@ mod tests {
                 let user = client.authenticate(TOKEN).unwrap();
                 assert_eq!(user["username"], json!("robert"));
                 client.select_text_channel("123456").unwrap();
-                client.set_user_voice_settings("42", 999, true).unwrap();
+                client
+                    .set_user_voice_settings("42", 999, true, Some((2.0, -1.0)))
+                    .unwrap();
                 let channels = client.get_channels("555").unwrap();
-                assert_eq!(channels[0]["name"], json!("general"));
-                let set = client.set_input_volume(0).unwrap();
-                assert_eq!(set["input"]["volume"], json!(0));
+                assert_eq!(channels["channels"][0]["name"], json!("general"));
+                let set = client.set_input_volume(150).unwrap();
+                assert_eq!(set["input"]["volume"], json!(100));
             },
         );
         assert_eq!(
@@ -1052,23 +1119,50 @@ mod tests {
     }
 
     #[test]
+    fn authorize_without_a_code_sends_only_client_id_and_scopes_and_returns_the_code() {
+        let (data, seen) = with_client(
+            |peer, seen| {
+                expect_handshake(peer, seen);
+                // The documented flow: no "code" in the args; Discord shows an
+                // in-app modal and answers with a code to exchange over REST.
+                let (args, nonce) = expect_command(peer, seen, CMD_AUTHORIZE);
+                assert_eq!(
+                    args,
+                    json!({"client_id":CLIENT_ID,"scopes":["rpc","rpc.voice.write"]})
+                );
+                assert!(args.get("code").is_none());
+                reply(peer, CMD_AUTHORIZE, &nonce, json!({"code":CODE}));
+            },
+            |client| {
+                client.handshake(CLIENT_ID).unwrap();
+                client.authorize(None, &["rpc", "rpc.voice.write"]).unwrap()
+            },
+        );
+        assert_eq!(data["code"], json!(CODE));
+        assert_eq!(seen.commands()[0].0, CMD_AUTHORIZE);
+    }
+
+    #[test]
     fn an_error_reply_reports_the_code_but_never_the_server_message_or_secrets() {
         let (error, _) = with_client(
             |peer, seen| {
                 expect_handshake(peer, seen);
                 let (_args, nonce) = expect_command(peer, seen, CMD_AUTHORIZE);
+                reply(peer, CMD_AUTHORIZE, &nonce, json!({"access_token":TOKEN}));
+                let (_args, nonce) = expect_command(peer, seen, CMD_GET_VOICE_SETTINGS);
                 // Discord's message echoes the OAuth code; it must not be shown.
-                peer.send_json(json!({"cmd":CMD_AUTHORIZE,"evt":"ERROR","data":{"code":4003,"message":format!("bad code {CODE}")},"nonce":nonce}));
+                peer.send_json(json!({"cmd":CMD_GET_VOICE_SETTINGS,"evt":"ERROR","data":{"code":4006,"message":format!("Unauthorized, bad code {CODE}")},"nonce":nonce}));
             },
             |client| {
                 client.handshake(CLIENT_ID).unwrap();
-                client.authorize(CODE, &["rpc"]).unwrap_err()
+                client.authorize(Some(CODE), &["rpc"]).unwrap();
+                client.get_voice_settings().unwrap_err()
             },
         );
-        assert!(error.contains("code 4003"), "{error}");
-        assert!(error.contains("invalid OAuth token"), "{error}");
+        assert!(error.contains("code 4006"), "{error}");
+        assert!(error.contains("not authenticated"), "{error}");
         assert_no_secret(&error);
-        assert!(!error.contains("bad code"), "{error}");
+        assert!(!error.contains("Unauthorized"), "{error}");
     }
 
     #[test]
@@ -1105,7 +1199,7 @@ mod tests {
             error.contains("closed the connection (code 4000)"),
             "{error}"
         );
-        assert!(error.contains("invalid client id"), "{error}");
+        // The close frame's message text is never shown.
         assert!(!error.contains("Invalid Client ID"), "{error}");
     }
 

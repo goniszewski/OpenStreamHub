@@ -4,16 +4,17 @@ import type { StepActionType } from './action-model';
 import { english } from './i18n-react';
 
 // One file per picker entry: the step actions plus the binding-only ones, the one
-// OBS entry ('obs'), which stands in for the ten obs_* step action types, and the one
-// Streamlabs entry ('streamlabs') for the seven streamlabs_* types.
-export type PickerActionType = StepActionType | 'multi_action' | 'conditional' | 'profile' | 'timer' | 'macro' | 'terminal_command' | 'volume_from_position' | 'mic_input_volume_from_position' | 'obs_input_volume_from_position' | 'obs' | 'streamlabs';
+// OBS entry ('obs'), which stands in for the obs_* step action types, the one
+// Streamlabs entry ('streamlabs') for the seven streamlabs_* types, and the one
+// Twitch entry ('twitch') for the twelve twitch_* types.
+export type PickerActionType = StepActionType | 'multi_action' | 'conditional' | 'profile' | 'timer' | 'macro' | 'terminal_command' | 'volume_from_position' | 'mic_input_volume_from_position' | 'obs_input_volume_from_position' | 'obs' | 'streamlabs' | 'twitch';
 
-export type PickerCategory = 'audio' | 'keyboard' | 'apps' | 'media' | 'system' | 'obs' | 'streamlabs' | 'sequences' | 'variables' | 'navigation';
+export type PickerCategory = 'audio' | 'keyboard' | 'apps' | 'media' | 'system' | 'obs' | 'streamlabs' | 'twitch' | 'sequences' | 'variables' | 'navigation';
 
 // Category order is the picker's display order.
 export const pickerCategories: ReadonlyArray<readonly [PickerCategory, string]> = [
   ['audio', 'Audio'], ['keyboard', 'Keyboard'], ['apps', 'Apps & web'], ['media', 'Media'], ['system', 'System'],
-  ['obs', 'OBS'], ['streamlabs', 'Streamlabs'], ['sequences', 'Timers & sequences'], ['variables', 'Variables'], ['navigation', 'Navigation'],
+  ['obs', 'OBS'], ['streamlabs', 'Streamlabs'], ['twitch', 'Twitch'], ['sequences', 'Timers & sequences'], ['variables', 'Variables'], ['navigation', 'Navigation'],
 ];
 
 // Labels stay identical to the flat list they replace, so existing profiles and tests keep their wording.
@@ -22,7 +23,8 @@ const pickerLabels = new Map<string, string>([...stepActionTypes, ['multi_action
   ['macro', english('labels.picker.macro')], ['terminal_command', english('labels.picker.terminalCommand')], ['volume_from_position', english('labels.picker.volumeFromPosition')],
   ['mic_input_volume_from_position', english('labels.picker.micVolumeFromPosition')],
   ['obs_input_volume_from_position', english('labels.picker.obsVolumeFromPosition')], ['obs', english('labels.picker.obs')],
-  ['streamlabs', english('labels.picker.streamlabs')]]);
+  ['streamlabs', english('labels.picker.streamlabs')],
+  ['twitch', english('labels.picker.twitch')]]);
 
 export interface PickerEntry { type: PickerActionType; label: string; category: PickerCategory; keywords: string }
 
@@ -48,6 +50,8 @@ const pickerEntrySpecs: ReadonlyArray<readonly [PickerActionType, PickerCategory
   ['obs', 'obs', 'scene switch program virtual camera webcam replay buffer save output studio mode preview transition cut filter source enable disable visibility show hide collection profile settings stream'],
   // The same for Streamlabs Desktop's seven operations.
   ['streamlabs', 'streamlabs', 'streamlabs desktop scene switch collection record recording stream live studio mode preview transition source visibility show hide audio mixer fader mute'],
+  // And for Twitch's twelve operations, over the internet (api.twitch.tv).
+  ['twitch', 'twitch', 'twitch chat message post clear emote followers slow subscriber shield mode moderator ad commercial break title category game stream info marker clip open last signed-in channel helix'],
   ['timer', 'sequences', 'countdown alarm reminder notification wait'],
   ['multi_action', 'sequences', 'sequence steps batch several queue'],
   ['conditional', 'sequences', 'if else condition branch when depends state recording streaming muted volume flow'],
@@ -73,14 +77,15 @@ export function pickerEntry(type: PickerActionType): PickerEntry | undefined {
 // (and the Streamlabs entry for every streamlabs_* type), so the trigger and the editor's
 // Operation dropdown never say the same thing twice.
 export function pickerEntryLabel(type: PickerActionType): string {
-  return entryFor(type)?.label ?? (type.startsWith('obs_') ? 'OBS' : type.startsWith('streamlabs_') ? 'Streamlabs' : type);
+  return entryFor(type)?.label ?? (type.startsWith('obs_') ? 'OBS' : type.startsWith('streamlabs_') ? 'Streamlabs' : type.startsWith('twitch_') ? 'Twitch' : type);
 }
 
 // Whether the catalogue entry is the one bound: the OBS entry matches every obs_* action, the
 // Streamlabs entry every streamlabs_* action.
 export function pickerEntryIsCurrent(entry: PickerActionType, action: PickerActionType | undefined): boolean {
   return entry === action || (entry === 'obs' && !!action?.startsWith('obs_') && action !== 'obs_input_volume_from_position')
-    || (entry === 'streamlabs' && !!action?.startsWith('streamlabs_'));
+    || (entry === 'streamlabs' && !!action?.startsWith('streamlabs_'))
+    || (entry === 'twitch' && !!action?.startsWith('twitch_'));
 }
 
 // Which catalogue the picker offers: faders take only the position-driven actions, multi-action
@@ -133,7 +138,7 @@ export function defaultBindingAction(type: PickerActionType): BindingAction {
   return type === 'volume_from_position' || type === 'mic_input_volume_from_position' ? { type } : type === 'obs_input_volume_from_position' ? { type, input: 'Mic/Aux' } : type === 'multi_action' ? defaultMultiAction() : type === 'conditional' ? defaultConditional()
     : type === 'profile' ? defaultProfileAction() : type === 'timer' ? defaultTimerAction()
     : type === 'macro' ? defaultMacro() : type === 'terminal_command' ? defaultTerminalCommand()
-    : type === 'obs' ? defaultStepAction('obs_scene') : type === 'streamlabs' ? defaultStepAction('streamlabs_scene') : defaultStepAction(type);
+    : type === 'obs' ? defaultStepAction('obs_scene') : type === 'streamlabs' ? defaultStepAction('streamlabs_scene') : type === 'twitch' ? defaultStepAction('twitch_clear_chat') : defaultStepAction(type);
 }
 
 // Recently assigned types, newest first, shown at the top of the picker. The list is a

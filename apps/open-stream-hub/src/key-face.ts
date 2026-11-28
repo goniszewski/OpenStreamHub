@@ -42,8 +42,9 @@ export function tileIconOf(action?: BindingAction): TileIcon {
     case 'profile': return 'profile';
     case 'timer': return 'timer';
     case 'shortcut': return 'generic';
-    // Streamlabs drives the same kind of streaming app, so streamlabs_* shares the OBS picture, as in TileIcon::of.
-    default: return action.type.startsWith('obs_') || action.type.startsWith('streamlabs_') ? 'obs' : 'generic';
+    // Streamlabs and Twitch drive the same kind of streaming service, so streamlabs_* and twitch_* share the OBS
+    // picture, as in TileIcon::of.
+    default: return action.type.startsWith('obs_') || action.type.startsWith('streamlabs_') || action.type.startsWith('twitch_') ? 'obs' : 'generic';
   }
 }
 

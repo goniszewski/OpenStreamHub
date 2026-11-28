@@ -60,14 +60,16 @@ describe('tileIconOf', () => {
     expect(tileIconOf({ type: 'shortcut', key: 'v', modifiers: ['command'] })).toBe('generic');
     expect(tileIconOf({ type: 'macro', steps: [] })).toBe('sequence');
     expect(tileIconOf({ type: 'streamlabs_audio', source: 'Mic', op: { set: 40 } })).toBe('obs');
+    expect(tileIconOf({ type: 'twitch_clear_chat' })).toBe('obs');
   });
 
-  it('draws every OBS and Streamlabs action of the shared fixture with the streaming picture, as the Rust test does', () => {
-    // obs_and_streamlabs_actions_share_the_streaming_picture in display_sync.rs checks the same rule.
+  it('draws every OBS, Streamlabs and Twitch action of the shared fixture with the streaming picture, as the Rust test does', () => {
+    // obs_streamlabs_and_twitch_actions_share_the_streaming_picture in display_sync.rs checks the same rule.
     const valid = actionFixture.valid as BindingAction[];
     expect(valid.filter(action => action.type.startsWith('streamlabs_')).length).toBeGreaterThanOrEqual(7);
+    expect(valid.filter(action => action.type.startsWith('twitch_')).length).toBeGreaterThanOrEqual(12);
     for (const action of valid) {
-      const streaming = action.type.startsWith('obs_') || action.type.startsWith('streamlabs_');
+      const streaming = action.type.startsWith('obs_') || action.type.startsWith('streamlabs_') || action.type.startsWith('twitch_');
       expect(tileIconOf(action) === 'obs', action.type).toBe(streaming);
     }
   });

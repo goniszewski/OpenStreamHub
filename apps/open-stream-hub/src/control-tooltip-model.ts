@@ -24,6 +24,11 @@ const descriptionKeys: Record<ActionType, MessageKey> = {
   streamlabs_record: 'tip.desc.streamlabs_record', streamlabs_stream: 'tip.desc.streamlabs_stream', streamlabs_studio_mode: 'tip.desc.streamlabs_studio_mode',
   streamlabs_transition: 'tip.desc.streamlabs_transition', streamlabs_scene: 'tip.desc.streamlabs_scene',
   streamlabs_source_visibility: 'tip.desc.streamlabs_source_visibility', streamlabs_audio: 'tip.desc.streamlabs_audio',
+  twitch_chat_message: 'tip.desc.twitch_chat_message', twitch_clear_chat: 'tip.desc.twitch_clear_chat',
+  twitch_emote_mode: 'tip.desc.twitch_emote_mode', twitch_followers_mode: 'tip.desc.twitch_followers_mode',
+  twitch_slow_mode: 'tip.desc.twitch_slow_mode', twitch_subscriber_mode: 'tip.desc.twitch_subscriber_mode', twitch_shield_mode: 'tip.desc.twitch_shield_mode',
+  twitch_play_ad: 'tip.desc.twitch_play_ad', twitch_set_stream_info: 'tip.desc.twitch_set_stream_info',
+  twitch_create_stream_marker: 'tip.desc.twitch_create_stream_marker', twitch_create_clip: 'tip.desc.twitch_create_clip', twitch_open_last_clip: 'tip.desc.twitch_open_last_clip',
   run_program: 'tip.desc.run_program', plugin: 'tip.desc.plugin',
 };
 

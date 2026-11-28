@@ -235,6 +235,19 @@ function describeAction(action: unknown): string {
       const what = typeof op.set === 'number' ? `level ${op.set}%` : typeof op.adjust === 'number' ? `level ${op.adjust > 0 ? '+' : ''}${op.adjust}%` : str(op.mute) ?? '?';
       return `Streamlabs audio ${what} (${nameChars(action, 'source')} characters)`;
     }
+    // Twitch: the same rule — message, title, category and description are user text, so only lengths; the op is a
+    // closed word and the durations are numbers (the service logs *_chars for the text fields).
+    case 'twitch_chat_message': return `Twitch chat message (${nameChars(action, 'message')} characters)`;
+    case 'twitch_clear_chat': return 'Twitch clear chat';
+    case 'twitch_emote_mode': case 'twitch_subscriber_mode': case 'twitch_shield_mode':
+      return `Twitch ${action.type === 'twitch_emote_mode' ? 'emote-only' : action.type === 'twitch_subscriber_mode' ? 'subscriber-only' : 'shield'} mode ${str(action.op) ?? '?'}`;
+    case 'twitch_followers_mode': return `Twitch followers-only mode ${str(action.op) ?? '?'} (${typeof action.duration_minutes === 'number' ? `${action.duration_minutes} min` : '?'})`;
+    case 'twitch_slow_mode': return `Twitch slow mode ${str(action.op) ?? '?'} (${typeof action.duration_seconds === 'number' ? `${action.duration_seconds} s` : '?'})`;
+    case 'twitch_play_ad': return `Twitch play ad (${typeof action.length_seconds === 'number' ? `${action.length_seconds} s` : '?'})`;
+    case 'twitch_set_stream_info': return `Twitch stream title (${nameChars(action, 'title')}${typeof action.category === 'string' ? ` + ${nameChars(action, 'category')}` : ''} characters)`;
+    case 'twitch_create_stream_marker': return `Twitch stream marker (${typeof action.description === 'string' ? `${nameChars(action, 'description')} characters` : 'no description'})`;
+    case 'twitch_create_clip': return 'Twitch create clip';
+    case 'twitch_open_last_clip': return 'Twitch open last clip';
     case 'conditional': return isObject(action.when) ? `conditional (${Object.keys(action.when)[0] ?? '?'})` : 'conditional';
     case 'multi_action': return Array.isArray(action.actions) ? `multi-action [${action.actions.slice(0, 8).map(step => isObject(step) && step.type === 'multi_action' ? 'multi-action' : describeAction(step)).join(', ')}]` : 'multi-action';
     // The recorded keys read like typed text, so like a text snippet only the

@@ -92,6 +92,23 @@ export type StepAction =
   | { type: 'streamlabs_scene'; scene: string; collection?: string }
   | { type: 'streamlabs_source_visibility'; scene: string; source: string; op: StreamlabsVisibilityOp }
   | { type: 'streamlabs_audio'; source: string; op: StreamlabsAudioOp }
+  // Twitch actions over the Twitch Helix API for the signed-in user's own channel (POST /helix/chat/messages and the
+  // other Helix endpoints in crates/cooltek-sdk-service/src/twitch.rs). The application client id and the OAuth tokens
+  // are app settings, never part of a profile: bring-your-own-app (no client id or secret ships with OpenStreamHub),
+  // signed in with the device code flow; the tokens live in the macOS Keychain only. A run without them reports the
+  // action as unavailable. category and description are omitted (never null or empty) when unused.
+  | { type: 'twitch_chat_message'; message: string }
+  | { type: 'twitch_clear_chat' }
+  | { type: 'twitch_emote_mode'; op: TwitchModeOp }
+  | { type: 'twitch_followers_mode'; op: TwitchModeOp; duration_minutes: number }
+  | { type: 'twitch_slow_mode'; op: TwitchModeOp; duration_seconds: number }
+  | { type: 'twitch_subscriber_mode'; op: TwitchModeOp }
+  | { type: 'twitch_shield_mode'; op: TwitchModeOp }
+  | { type: 'twitch_play_ad'; length_seconds: number }
+  | { type: 'twitch_set_stream_info'; title: string; category?: string }
+  | { type: 'twitch_create_stream_marker'; description?: string }
+  | { type: 'twitch_create_clip' }
+  | { type: 'twitch_open_last_clip' }
   // The profile's own variables (declared in Profile.variables): set one, flip a bool, or add to a number (a result past the limits stops there).
   | { type: 'set_variable'; name: string; value: VariableValue }
   | { type: 'toggle_variable'; name: string }
@@ -113,6 +130,9 @@ export type ObsRecordOp = ObsOutputOp | 'pause' | 'resume' | 'toggle_pause';
 // step it by a nonzero -100 to 100 % (held between 0 and 100), or mute, unmute or toggle the source.
 export type StreamlabsVisibilityOp = 'toggle' | 'show' | 'hide';
 export type StreamlabsAudioOp = { set: number } | { adjust: number } | { mute: ObsMuteOp };
+// TwitchModeOp in profile.rs: what a twitch chat-mode or shield-mode action does to a setting that is either on or
+// off. `toggle` reads the current state from Twitch first (PATCH /helix/chat/settings, GET for shield mode).
+export type TwitchModeOp = 'toggle' | 'on' | 'off';
 // The state a conditional tests (Condition in profile.rs): one key with a value, or all/any of several. The first four read an OBS output and
 // need the OBS connection; the last two read the default output of this Mac.
 export type Condition = LeafCondition | { all: Condition[] } | { any: Condition[] };
@@ -362,6 +382,21 @@ export interface StreamlabsSettingsView extends StreamlabsSettings { token_set: 
 // The streamlabs_status reply: what "Test connection" found, with one line on what to do.
 export type StreamlabsConnectionState = 'off' | 'token_needed' | 'connected' | 'not_running' | 'remote_control_off' | 'wrong_port' | 'wrong_token' | 'failed';
 export interface StreamlabsConnectionView { state: StreamlabsConnectionState; message: string }
+// Twitch setting (src-tauri/src/twitch.rs, <app data>/twitch-settings.json): the user's OWN Twitch application client
+// id (bring-your-own-app). The OAuth tokens are never stored or returned: set_twitch_tokens({ tokens }) stores them in
+// the macOS Keychain as one item (null forgets them) and every reply says only whether they are set. Sign-in is the
+// device code flow (twitch_sign_in_start / twitch_sign_in_poll); the device code never reaches this side.
+export interface TwitchSettings { enabled: boolean; client_id: string }
+export interface TwitchSettingsView { settings: TwitchSettings; tokens_set: boolean }
+// The twitch_status reply: what "Test connection" found, with one line on what to do.
+export type TwitchConnectionState = 'off' | 'client_id_needed' | 'sign_in_needed' | 'connected' | 'token_refused' | 'different_client' | 'failed';
+export interface TwitchConnectionView { state: TwitchConnectionState; message: string }
+// The twitch_sign_in_start reply: what the user must do at the verification URL with the code.
+export interface TwitchSignInView { user_code: string; verification_uri: string; expires_in: number; interval: number }
+// The twitch_sign_in_poll reply: 'done' also means the tokens were stored in the Keychain. Never the tokens.
+export type TwitchSignInStatus = 'pending' | 'slow_down' | 'denied' | 'expired' | 'done';
+export interface TwitchSignInPollView { status: TwitchSignInStatus; expires_in: number | null }
+// The twitch_categories reply: category (game) names matching the query, exact names for twitch_set_stream_info.
 // The OBS listings (obs_catalog, obs_source_filters, obs_scene_sources): what the editor pickers
 // offer. Names are exact, in OBS's own order (the store sorts them for display only).
 export interface ObsCatalogNames { scenes: string[]; sources: string[]; scene_collections: string[]; profiles: string[] }

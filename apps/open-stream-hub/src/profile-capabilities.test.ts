@@ -484,3 +484,55 @@ describe('streamlabs capabilities', () => {
     expect(capabilities.riskReasons).toContain(tooLongReason);
   });
 });
+
+describe('twitch capabilities', () => {
+  it('discloses every Twitch action in plain words, with text clipped, and names the Twitch hosts', () => {
+    const capabilities = profileCapabilities(flat(
+      { type: 'twitch_chat_message', message: 'hello chat' },
+      { type: 'twitch_clear_chat' },
+      { type: 'twitch_slow_mode', op: 'on', duration_seconds: 30 },
+      { type: 'twitch_followers_mode', op: 'toggle', duration_minutes: 60 },
+      { type: 'multi_action', actions: [{ type: 'twitch_play_ad', length_seconds: 60 }, { type: 'twitch_set_stream_info', title: 'Late night', category: 'Just Chatting' }] },
+      { type: 'twitch_create_stream_marker', description: 'boss fight' },
+      { type: 'twitch_create_clip' },
+      { type: 'twitch_open_last_clip' },
+      { type: 'twitch_emote_mode', op: 'off' },
+      { type: 'twitch_subscriber_mode', op: 'toggle' },
+      { type: 'twitch_shield_mode', op: 'on' },
+    ));
+    expect(capabilities.twitch).toEqual([
+      'Twitch chat message “hello chat” on your own channel',
+      'Twitch clear chat: delete every chat message on your own channel',
+      'Twitch slow mode: on (30 s between messages)',
+      'Twitch followers-only chat: toggle (minimum follow 60 min)',
+      'Twitch play a 60-second commercial on your channel (it must be live)',
+      'Twitch set the stream title to “Late night” and the category to “Just Chatting” (resolved by name at run time) on your channel',
+      'Twitch create a stream marker “boss fight” on your channel (it must be live)',
+      'Twitch create a clip of your channel (it must be live)',
+      'Twitch open the last created clip of this run in the browser',
+      'Twitch emote-only chat: off',
+      'Twitch subscriber-only chat: toggle',
+      'Twitch shield mode: on',
+    ]);
+    // Playing an ad and setting the stream info are audience-facing: elevated, like going live on OBS.
+    expect(capabilities.risk).toBe('elevated');
+    const line = capabilityLines(capabilities).find(text => text.startsWith('Sends requests to Twitch over the internet'));
+    expect(line).toContain('(api.twitch.tv and id.twitch.tv)');
+    expect(line).toContain('Twitch chat message “hello chat” on your own channel');
+    // Chat modes and shield mode alone stay normal.
+    expect(profileCapabilities(flat({ type: 'twitch_emote_mode', op: 'toggle' }, { type: 'twitch_shield_mode', op: 'on' })).risk).toBe('normal');
+    expect(stepLabel({ type: 'twitch_play_ad', length_seconds: 30 })).toBe('Twitch play a 30-second commercial on your channel (it must be live)');
+    expect(capabilityLines(profileCapabilities(flat({ type: 'toggle_mute' }))).some(text => text.includes('Twitch'))).toBe(false);
+  });
+
+  it('flags unknown ops, bad durations and very long text', () => {
+    const capabilities = profileCapabilities(flat(
+      { type: 'twitch_shield_mode', op: 'flip' } as unknown as Action,
+      { type: 'twitch_play_ad', length_seconds: 45 },
+      { type: 'twitch_chat_message', message: 'x'.repeat(5000) },
+    ));
+    expect(capabilities.twitch[0]).toContain('(unrecognised)');
+    expect(capabilities.twitch[1]).toContain('(unrecognised)');
+    expect(capabilities.riskReasons).toContain(tooLongReason);
+  });
+});

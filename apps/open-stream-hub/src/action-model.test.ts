@@ -9,6 +9,7 @@ import {
   switchObsOperation, switchStreamlabsOperation, textIssue, timerDuration, timerLabelIssue, timerSeconds,
   timerSoundLabels, urlIssue,
 } from './action-model';
+import { maxTwitchFollowerMinutes, maxTwitchMarkerChars, maxTwitchMessageChars, maxTwitchSlowSeconds, maxTwitchTitleChars, minTwitchSlowSeconds, switchTwitchOperation, twitchAdLengths, twitchCategoryIssue, twitchMarkerIssue, twitchModeOpLabels, twitchOperationLabels, twitchTextIssue } from './action-model';
 import { actionLabel } from './ui-model';
 
 // Shared with the Rust service tests (profile.rs), so both sides agree on action shapes.
@@ -591,5 +592,92 @@ describe('streamlabs actions', () => {
     expect(actionLabel({ type: 'streamlabs_audio', source: 'Mic', op: { set: 40 } })).toBe('Streamlabs audio “Mic”: Set to 40%');
     expect(actionLabel({ type: 'streamlabs_audio', source: 'Mic', op: { adjust: 5 } })).toBe('Streamlabs audio “Mic”: +5%');
     expect(actionLabel({ type: 'streamlabs_audio', source: 'Mic', op: { mute: 'unmute' } })).toBe('Streamlabs audio “Mic”: Unmute');
+  });
+});
+
+describe('twitch actions', () => {
+  type Loose = Record<string, unknown>;
+  // Mirrors the Rust shape and validation checks of the twelve twitch_* actions (profile.rs), so the shared fixture is
+  // explained on this side too.
+  const fields: Record<string, { required: string[]; optional?: string[] }> = {
+    twitch_chat_message: { required: ['type', 'message'] },
+    twitch_clear_chat: { required: ['type'] },
+    twitch_emote_mode: { required: ['type', 'op'] },
+    twitch_followers_mode: { required: ['type', 'op', 'duration_minutes'] },
+    twitch_slow_mode: { required: ['type', 'op', 'duration_seconds'] },
+    twitch_subscriber_mode: { required: ['type', 'op'] },
+    twitch_shield_mode: { required: ['type', 'op'] },
+    twitch_play_ad: { required: ['type', 'length_seconds'] },
+    twitch_set_stream_info: { required: ['type', 'title'], optional: ['category'] },
+    twitch_create_stream_marker: { required: ['type'], optional: ['description'] },
+    twitch_create_clip: { required: ['type'] },
+    twitch_open_last_clip: { required: ['type'] },
+  };
+  const strictlyValid = (action: Loose): boolean | null => {
+    const spec = fields[String(action.type)];
+    if (!spec) return null;
+    const allowed = [...spec.required, ...(spec.optional ?? [])];
+    if (Object.keys(action).some(key => !allowed.includes(key)) || spec.required.some(key => !(key in action))) return false;
+    if ('op' in action && !Object.keys(twitchModeOpLabels).includes(String(action.op))) return false;
+    if (action.type === 'twitch_chat_message' && twitchTextIssue(String(action.message), maxTwitchMessageChars, 'empty') !== null) return false;
+    if (action.type === 'twitch_followers_mode' && !(Number.isInteger(action.duration_minutes) && (action.duration_minutes as number) >= 0 && (action.duration_minutes as number) <= maxTwitchFollowerMinutes)) return false;
+    if (action.type === 'twitch_slow_mode' && !(Number.isInteger(action.duration_seconds) && (action.duration_seconds as number) >= minTwitchSlowSeconds && (action.duration_seconds as number) <= maxTwitchSlowSeconds)) return false;
+    if (action.type === 'twitch_play_ad' && !twitchAdLengths.includes(Number(action.length_seconds))) return false;
+    if (action.type === 'twitch_set_stream_info') {
+      if (twitchTextIssue(String(action.title), maxTwitchTitleChars, 'empty') !== null) return false;
+      if ('category' in action && (typeof action.category !== 'string' || twitchCategoryIssue(action.category) !== null)) return false;
+    }
+    if (action.type === 'twitch_create_stream_marker' && 'description' in action && (typeof action.description !== 'string' || twitchMarkerIssue(action.description) !== null)) return false;
+    return true;
+  };
+
+  it('agrees with the shared fixture on which Twitch actions are valid', () => {
+    const mine = (list: unknown) => (list as Loose[]).filter(action => strictlyValid(action) !== null);
+    expect(new Set(mine(fixture.valid).map(action => action.type))).toEqual(new Set(Object.keys(fields)));
+    for (const action of mine(fixture.valid)) expect(strictlyValid(action), JSON.stringify(action)).toBe(true);
+    expect(mine(fixture.invalid).length).toBeGreaterThan(20);
+    for (const action of mine(fixture.invalid)) expect(strictlyValid(action), JSON.stringify(action)).toBe(false);
+  });
+
+  it('offers the twelve operations as steps with valid defaults and one Operation list', () => {
+    const types = stepActionTypes.map(([type]) => type).filter(type => type.startsWith('twitch_'));
+    expect(types.length).toBe(12);
+    expect(Object.keys(twitchOperationLabels).sort()).toEqual([...types].sort());
+    expect(Object.keys(twitchModeOpLabels)).toEqual(['toggle', 'on', 'off']);
+    for (const type of types) expect(strictlyValid(defaultStepAction(type) as unknown as Loose), type).toBe(true);
+    expect(defaultStepAction('twitch_followers_mode')).toEqual({ type: 'twitch_followers_mode', op: 'toggle', duration_minutes: 60 });
+    expect(defaultStepAction('twitch_slow_mode')).toEqual({ type: 'twitch_slow_mode', op: 'toggle', duration_seconds: 30 });
+    expect(defaultStepAction('twitch_play_ad')).toEqual({ type: 'twitch_play_ad', length_seconds: 30 });
+    expect(defaultStepAction('twitch_set_stream_info')).toEqual({ type: 'twitch_set_stream_info', title: 'Stream title' });
+  });
+
+  it('switches operation, keeping the text fields both operations share', () => {
+    expect(switchTwitchOperation({ type: 'twitch_chat_message', message: 'hi' }, 'twitch_clear_chat')).toEqual({ type: 'twitch_clear_chat' });
+    expect(switchTwitchOperation({ type: 'twitch_set_stream_info', title: 'Late', category: 'Just Chatting' }, 'twitch_chat_message'))
+      .toEqual({ type: 'twitch_chat_message', message: 'Hello chat' });
+    expect(switchTwitchOperation({ type: 'twitch_create_stream_marker', description: 'boss' }, 'twitch_set_stream_info'))
+      .toEqual({ type: 'twitch_set_stream_info', title: 'Stream title' });
+    // The op and the durations are operation settings and reset.
+    expect(switchTwitchOperation({ type: 'twitch_slow_mode', op: 'on', duration_seconds: 60 }, 'twitch_emote_mode'))
+      .toEqual({ type: 'twitch_emote_mode', op: 'toggle' });
+  });
+
+  it('applies the Twitch text rules and labels the actions', () => {
+    expect(twitchTextIssue('hello', maxTwitchMessageChars, 'empty')).toBeNull();
+    expect(twitchTextIssue('', maxTwitchMessageChars, 'empty')).toBe('empty');
+    expect(twitchTextIssue('x'.repeat(501), maxTwitchMessageChars, 'empty')).toContain('500');
+    expect(twitchTextIssue('a\nb', maxTwitchMessageChars, 'empty')).toContain('control');
+    expect(twitchTextIssue('a\u200bb', maxTwitchMessageChars, 'empty')).toContain('invisible');
+    // The marker description may be empty (the service sends none then), unlike a chat message.
+    expect(twitchMarkerIssue('')).toBeNull();
+    expect(twitchMarkerIssue('x'.repeat(141))).toContain('140');
+    expect(twitchCategoryIssue('Just Chatting')).toBeNull();
+    expect(twitchCategoryIssue('')).not.toBeNull();
+    expect(twitchCategoryIssue('x'.repeat(129))).toContain('128');
+    expect(actionLabel({ type: 'twitch_chat_message', message: 'hello chat' })).toBe('Twitch chat message (10 characters)');
+    expect(actionLabel({ type: 'twitch_slow_mode', op: 'on', duration_seconds: 30 })).toBe('Twitch slow mode: Turn on (30 s)');
+    expect(actionLabel({ type: 'twitch_play_ad', length_seconds: 60 })).toBe('Twitch play ad (60 s)');
+    expect(actionLabel({ type: 'twitch_set_stream_info', title: 'Late', category: 'Just Chatting' })).toBe('Twitch stream title “Late” in “Just Chatting”');
+    expect(actionLabel({ type: 'twitch_open_last_clip' })).toBe('Twitch open last clip');
   });
 });

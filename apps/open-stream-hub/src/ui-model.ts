@@ -1,7 +1,7 @@
 import type { Action, Binding, BindingAction, DialFunctionSwitch, Gesture, Profile, ReplayKind, ServiceModule } from './contracts';
 import { appDisplayName } from './app-names';
 import { english } from './i18n-react';
-import { conditionLabel, keyLabel, macroDurationLabel, macroDurationMs, mediaLabels, obsMediaOpLabels, obsMuteOpLabels, obsOutputOpLabels, obsRecordOpLabels, obsReplayBufferOpLabels, obsSwitchOpLabels, profileDirectionLabels, streamlabsAudioOpLabel, streamlabsVisibilityOpLabels, systemLabels, terminalAppLabels, timerDuration } from './action-model';
+import { conditionLabel, keyLabel, macroDurationLabel, macroDurationMs, mediaLabels, obsMediaOpLabels, obsMuteOpLabels, obsOutputOpLabels, obsRecordOpLabels, obsReplayBufferOpLabels, obsSwitchOpLabels, profileDirectionLabels, streamlabsAudioOpLabel, streamlabsVisibilityOpLabels, systemLabels, terminalAppLabels, timerDuration, twitchModeOpLabels } from './action-model';
 
 export type ModuleId = ServiceModule;
 export type Appearance = 'system' | 'light' | 'dark';
@@ -223,6 +223,17 @@ export function actionLabel(action: Action | BindingAction | null): string {
     case 'streamlabs_scene': return `Streamlabs scene “${clipLabel(action.scene)}”${action.collection ? ` in “${clipLabel(action.collection)}”` : ''}`;
     case 'streamlabs_source_visibility': return `Streamlabs source “${clipLabel(action.source)}”: ${streamlabsVisibilityOpLabels[action.op] ?? action.op}`;
     case 'streamlabs_audio': return `Streamlabs audio “${clipLabel(action.source)}”: ${streamlabsAudioOpLabel(action.op)}`;
+    case 'twitch_chat_message': return `Twitch chat message (${Array.from(action.message).length} characters)`;
+    case 'twitch_clear_chat': return 'Twitch clear chat';
+    case 'twitch_emote_mode': case 'twitch_subscriber_mode': case 'twitch_shield_mode':
+      return `Twitch ${action.type === 'twitch_emote_mode' ? 'emote-only' : action.type === 'twitch_subscriber_mode' ? 'subscriber-only' : 'shield'} mode: ${twitchModeOpLabels[action.op] ?? action.op}`;
+    case 'twitch_followers_mode': return `Twitch followers-only mode: ${twitchModeOpLabels[action.op] ?? action.op} (${action.duration_minutes} min)`;
+    case 'twitch_slow_mode': return `Twitch slow mode: ${twitchModeOpLabels[action.op] ?? action.op} (${action.duration_seconds} s)`;
+    case 'twitch_play_ad': return `Twitch play ad (${action.length_seconds} s)`;
+    case 'twitch_set_stream_info': return `Twitch stream title “${clipLabel(action.title)}”${action.category ? ` in “${clipLabel(action.category)}”` : ''}`;
+    case 'twitch_create_stream_marker': return `Twitch stream marker${action.description ? ` “${clipLabel(action.description)}”` : ''}`;
+    case 'twitch_create_clip': return 'Twitch create clip';
+    case 'twitch_open_last_clip': return 'Twitch open last clip';
   }
 }
 

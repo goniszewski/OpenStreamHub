@@ -67,6 +67,14 @@ pub const STREAMLABS_TOKEN: Item = Item {
     what: Cow::Borrowed("Streamlabs token"),
 };
 
+/// The Twitch OAuth tokens: one item holding the access token, a newline and
+/// the refresh token (both are alphanumeric, so the line is unambiguous).
+#[cfg(all(target_os = "macos", not(test)))]
+pub const TWITCH_TOKENS: Item = Item {
+    account: Cow::Borrowed("twitch-oauth-tokens"),
+    what: Cow::Borrowed("Twitch tokens"),
+};
+
 /// A place to keep one password between launches.
 pub trait PasswordVault: Send + Sync {
     /// The stored password, or `None` when nothing is stored.

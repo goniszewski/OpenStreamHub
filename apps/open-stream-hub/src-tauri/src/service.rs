@@ -103,6 +103,10 @@ pub struct StartRequest {
     /// like `obs` by the session driver only and never deserialized.
     #[serde(skip)]
     pub streamlabs: Option<crate::streamlabs::StreamlabsLaunch>,
+    /// The Twitch client id and tokens a managed session started with, set
+    /// like `obs` by the session driver only and never deserialized.
+    #[serde(skip)]
+    pub twitch: Option<crate::twitch::TwitchLaunch>,
 }
 
 /// True when `profile` binds a `profile` action anywhere: flat bindings,
@@ -1508,9 +1512,9 @@ pub fn check_request(request: &StartRequest) -> Result<(), String> {
 /// `display_args` (from `display::display_args`, empty unless a managed
 /// session started with module control `App` on a keypad or dial) are
 /// appended unchanged, then the
-/// session's OBS and Streamlabs arguments (`obs::obs_args`,
-/// `streamlabs::streamlabs_args`); its secrets go to the child's stdin only
-/// ([`secret_stdin`]).
+/// session's OBS, Streamlabs and Twitch arguments (`obs::obs_args`,
+/// `streamlabs::streamlabs_args`, `twitch::twitch_args`); its secrets go to the
+/// child's stdin only ([`secret_stdin`]).
 /// Failures after the id is known (except a duplicate) emit `failed`.
 #[allow(clippy::too_many_arguments)]
 pub fn start_service(
@@ -1567,6 +1571,7 @@ pub fn start_service(
     args.extend(crate::streamlabs::streamlabs_args(
         request.streamlabs.as_ref(),
     ));
+    args.extend(crate::twitch::twitch_args(request.twitch.as_ref()));
     let started = services.start_with_stdin(
         service_id,
         request.execute,
@@ -1582,18 +1587,18 @@ pub fn start_service(
 
 /// The child's stdin lines, in the order `masterhub-service` reads them: the
 /// OBS password line (with `--obs-password-stdin`), then the Streamlabs token
-/// line (with `--streamlabs-token-stdin`). Each is present exactly when its
-/// flag is, and neither can contain a newline, so the lines are unambiguous.
+/// line (with `--streamlabs-token-stdin`), then the Twitch access and refresh
+/// token lines (with `--twitch-token-stdin`). Each is present exactly when its
+/// flag is, and none can contain a newline, so the lines are unambiguous.
 fn secret_stdin(request: &StartRequest) -> Option<Vec<u8>> {
     let obs = crate::obs::password_stdin(request.obs.as_ref());
     let streamlabs = crate::streamlabs::token_stdin(request.streamlabs.as_ref());
-    match (obs, streamlabs) {
-        (Some(mut obs), Some(streamlabs)) => {
-            obs.extend(streamlabs);
-            Some(obs)
-        }
-        (obs, streamlabs) => obs.or(streamlabs),
+    let twitch = crate::twitch::tokens_stdin(request.twitch.as_ref());
+    let mut lines = Vec::new();
+    for part in [obs, streamlabs, twitch].into_iter().flatten() {
+        lines.extend(part);
     }
+    (!lines.is_empty()).then_some(lines)
 }
 
 /// Starts a feed (`start` registers it) only if no service owns its path,
@@ -2310,6 +2315,7 @@ mod tests {
             display: None,
             obs: None,
             streamlabs: None,
+            twitch: None,
         };
         let id = start_service(
             &services,
@@ -2349,6 +2355,7 @@ mod tests {
             display: None,
             obs: None,
             streamlabs: None,
+            twitch: None,
         };
 
         // A missing binary: one `failed` status, no snapshot left behind.
@@ -2510,6 +2517,7 @@ mod tests {
             display: None,
             obs: None,
             streamlabs: None,
+            twitch: None,
         };
         let opened = AtomicBool::new(false);
         let source = feed::FeedSource::Live {
@@ -2612,6 +2620,7 @@ mod tests {
                 display: None,
                 obs,
                 streamlabs,
+                twitch: None,
             };
             let id = start_service(
                 &services,
@@ -2789,6 +2798,7 @@ mod tests {
             display: None,
             obs: None,
             streamlabs: None,
+            twitch: None,
         };
         let error = start_service(
             &services,

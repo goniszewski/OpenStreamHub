@@ -1,6 +1,6 @@
 import { groupItems, groupMode, isGroup } from './flow-model';
 import { english } from './i18n-react';
-import type { Action, BindingAction, Condition, LeafCondition, PluginCondition, PluginValue, Variable, VariableValue, FaderTemplate, MacroStep, MediaCommand, MediaKey, ObsNameList, ObsMediaOp, ObsMuteOp, ObsOutputOp, ObsRecordOp, ObsReplayBufferOp, ObsSwitchOp, ProfileDirection, StepAction, StreamlabsAudioOp, StreamlabsVisibilityOp, SystemCommand, TerminalApp, TimerSound } from './contracts';
+import type { Action, BindingAction, Condition, LeafCondition, PluginCondition, PluginValue, Variable, VariableValue, FaderTemplate, MacroStep, MediaCommand, MediaKey, ObsNameList, ObsMediaOp, ObsMuteOp, ObsOutputOp, ObsRecordOp, ObsReplayBufferOp, ObsSwitchOp, ProfileDirection, StepAction, StreamlabsAudioOp, StreamlabsVisibilityOp, SystemCommand, TerminalApp, TimerSound, TwitchModeOp } from './contracts';
 
 // Mirrors KEY_NAMES in crates/cooltek-sdk-service/src/profile.rs. The Rust
 // service holds the authoritative allow-list and rejects anything else; the
@@ -157,6 +157,11 @@ export const stepActionTypes: ReadonlyArray<readonly [StepActionType, string]> =
   ['streamlabs_record', 'Streamlabs recording'], ['streamlabs_stream', 'Streamlabs stream'], ['streamlabs_studio_mode', 'Streamlabs studio mode'],
   ['streamlabs_transition', 'Streamlabs studio transition'], ['streamlabs_scene', 'Switch Streamlabs scene'],
   ['streamlabs_source_visibility', 'Streamlabs source visibility'], ['streamlabs_audio', 'Streamlabs audio source'],
+  ['twitch_chat_message', 'Twitch chat message'], ['twitch_clear_chat', 'Twitch clear chat'],
+  ['twitch_emote_mode', 'Twitch emote-only chat'], ['twitch_followers_mode', 'Twitch followers-only chat'],
+  ['twitch_slow_mode', 'Twitch slow mode'], ['twitch_subscriber_mode', 'Twitch subscriber-only chat'], ['twitch_shield_mode', 'Twitch shield mode'],
+  ['twitch_play_ad', 'Twitch play ad'], ['twitch_set_stream_info', 'Twitch stream title and category'],
+  ['twitch_create_stream_marker', 'Twitch stream marker'], ['twitch_create_clip', 'Twitch create clip'], ['twitch_open_last_clip', 'Twitch open last clip'],
   ['set_variable', 'Set a variable'], ['toggle_variable', 'Flip an on / off variable'], ['add_to_variable', 'Add to a number variable'],
 ];
 
@@ -197,6 +202,15 @@ export function defaultStepAction(type: StepActionType): StepAction {
     case 'streamlabs_scene': return { type, scene: 'Scene' };
     case 'streamlabs_source_visibility': return { type, scene: 'Scene', source: 'Source', op: 'toggle' };
     case 'streamlabs_audio': return { type, source: 'Mic/Aux', op: { mute: 'toggle' } };
+    case 'twitch_chat_message': return { type, message: 'Hello chat' };
+    case 'twitch_clear_chat': return { type };
+    case 'twitch_emote_mode': case 'twitch_subscriber_mode': case 'twitch_shield_mode': return { type, op: 'toggle' };
+    case 'twitch_followers_mode': return { type, op: 'toggle', duration_minutes: 60 };
+    case 'twitch_slow_mode': return { type, op: 'toggle', duration_seconds: 30 };
+    case 'twitch_play_ad': return { type, length_seconds: 30 };
+    case 'twitch_set_stream_info': return { type, title: 'Stream title' };
+    case 'twitch_create_stream_marker': return { type };
+    case 'twitch_create_clip': case 'twitch_open_last_clip': return { type };
     case 'set_variable': return { type, name: '', value: true };
     case 'toggle_variable': return { type, name: '' };
     case 'add_to_variable': return { type, name: '', amount: 1 };
@@ -273,6 +287,70 @@ export function switchStreamlabsOperation(action: StreamlabsStepAction, next: St
     if (typeof previous[field] === 'string' && field in target) target[field] = previous[field];
   }
   return target as unknown as StreamlabsStepAction;
+}
+
+// The twelve Twitch operations of the one Twitch editor, like the OBS and Streamlabs ones.
+export type TwitchStepType = Extract<StepActionType, `twitch_${string}`>;
+export type TwitchStepAction = Extract<StepAction, { type: TwitchStepType }>;
+
+export const twitchOperationLabels: Record<TwitchStepType, string> = {
+  twitch_chat_message: english('labels.operation.chatMessage'), twitch_clear_chat: english('labels.operation.clearChat'),
+  twitch_emote_mode: english('labels.operation.emoteMode'), twitch_followers_mode: english('labels.operation.followersMode'),
+  twitch_slow_mode: english('labels.operation.slowMode'), twitch_subscriber_mode: english('labels.operation.subscriberMode'),
+  twitch_shield_mode: english('labels.operation.shieldMode'), twitch_play_ad: english('labels.operation.playAd'),
+  twitch_set_stream_info: english('labels.operation.streamInfo'), twitch_create_stream_marker: english('labels.operation.streamMarker'),
+  twitch_create_clip: english('labels.operation.createClip'), twitch_open_last_clip: english('labels.operation.openLastClip'),
+};
+
+// Mirrors TwitchModeOp in profile.rs: toggle reads the current state from Twitch first; on and off do not.
+export const twitchModeOpLabels: Record<TwitchModeOp, string> = { toggle: english('labels.op.toggle'), on: english('labels.op.turnOn'), off: english('labels.op.turnOff') };
+
+// Switching operation keeps the text fields both operations have (the chat message, the title and category, the
+// marker description); the rest resets, like switchObsOperation.
+export function switchTwitchOperation(action: TwitchStepAction, next: TwitchStepType): TwitchStepAction {
+  const target = { ...defaultStepAction(next) } as Record<string, unknown>;
+  const previous = action as unknown as Record<string, unknown>;
+  for (const field of ['message', 'title', 'category', 'description'] as const) {
+    if (typeof previous[field] === 'string' && field in target) target[field] = previous[field];
+  }
+  return target as unknown as TwitchStepAction;
+}
+
+// The Rust bounds of the twitch_* fields (Action::MAX_TWITCH_* and friends in profile.rs).
+export const maxTwitchMessageChars = 500;
+export const maxTwitchTitleChars = 140;
+export const maxTwitchMarkerChars = 140;
+export const maxTwitchCategoryBytes = maxObsSceneBytes;
+export const twitchAdLengths: readonly number[] = [30, 60, 90, 120, 150, 180];
+export const maxTwitchFollowerMinutes = 129_600;
+export const minTwitchSlowSeconds = 3;
+export const maxTwitchSlowSeconds = 120;
+
+// Mirrors validate_twitch_text in profile.rs: 1 to maxChars characters, no control or invisible characters (Twitch
+// chat and titles have no line breaks, so every control character is refused).
+export function twitchTextIssue(value: string, maxChars: number, empty: string): string | null {
+  const chars = Array.from(value).length;
+  if (chars === 0) return empty;
+  if (chars > maxChars) return `Use at most ${maxChars} characters.`;
+  if (/\p{Cc}/u.test(value)) return 'Use one line without control characters.';
+  if (invisibleTextCharacter.test(value)) return 'Remove invisible characters (zero-width spaces, direction marks, line or paragraph separators).';
+  return null;
+}
+
+// The twitch_create_stream_marker description: at most maxTwitchMarkerChars characters, and unlike a chat message it
+// may be empty (the service sends no description then).
+export function twitchMarkerIssue(value: string): string | null {
+  const chars = Array.from(value).length;
+  if (chars > maxTwitchMarkerChars) return `Use at most ${maxTwitchMarkerChars} characters.`;
+  if (/\p{Cc}/u.test(value)) return 'Use one line without control characters.';
+  if (invisibleTextCharacter.test(value)) return 'Remove invisible characters (zero-width spaces, direction marks, line or paragraph separators).';
+  return null;
+}
+
+// The twitch_set_stream_info category: the OBS name rules (validate_obs_name is shared in profile.rs), resolved by
+// name through /helix/search/categories at run time.
+export function twitchCategoryIssue(name: string): string | null {
+  return nameIssue(name, 'Enter the Twitch category (game) name exactly as Twitch lists it.');
 }
 
 export function defaultTimerAction(): Action {

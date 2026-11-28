@@ -387,6 +387,23 @@ pub enum StreamlabsAudioOp {
     Mute(ObsMuteOp),
 }
 
+/// What a Twitch chat-mode or shield-mode action does to a setting that is
+/// either on or off. `toggle` reads the current state from Twitch first and
+/// then writes the opposite (read-then-write, so two quick presses or a
+/// change made in the Twitch UI between the read and the write can leave the
+/// setting where the user did not want it); `on` and `off` do not depend on
+/// it, which makes them safe inside a `multi_action`.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TwitchModeOp {
+    /// Turn it on when it is off and off when it is on (read first).
+    Toggle,
+    /// Turn it on.
+    On,
+    /// Turn it off.
+    Off,
+}
+
 /// The end sound of a `timer`, from a closed set of macOS system sounds.
 ///
 /// Each name maps to one fixed file under `/System/Library/Sounds`; a profile
@@ -1323,6 +1340,93 @@ pub enum Action {
         /// What to do with the source.
         op: StreamlabsAudioOp,
     },
+    /// Post a chat message to the signed-in user's own Twitch channel over
+    /// Helix (`POST /helix/chat/messages`). The client id and tokens are
+    /// never part of a profile; a run without them reports the action as
+    /// unavailable.
+    TwitchChatMessage {
+        /// The message text: 1 to [`Action::MAX_TWITCH_MESSAGE_CHARS`]
+        /// characters, no control or invisible characters (Twitch chat has
+        /// no line breaks).
+        message: String,
+    },
+    /// Clear every chat message of the signed-in user's own channel
+    /// (`DELETE /helix/moderation/chat` without a message id). Needs a
+    /// Twitch connection like `twitch_chat_message`.
+    TwitchClearChat,
+    /// Turn emote-only chat mode on, off or toggle it
+    /// (`PATCH /helix/chat/settings`). Needs a Twitch connection like
+    /// `twitch_chat_message`.
+    TwitchEmoteMode {
+        /// What to do with emote-only mode.
+        op: TwitchModeOp,
+    },
+    /// Turn follower-only chat mode on, off or toggle it, with the minimum
+    /// follow time in minutes (0 to [`Action::MAX_TWITCH_FOLLOWER_MINUTES`]).
+    TwitchFollowersMode {
+        /// What to do with follower-only mode.
+        op: TwitchModeOp,
+        /// Minimum follow time in minutes, sent with every call.
+        duration_minutes: u32,
+    },
+    /// Turn slow mode on, off or toggle it, with the wait between messages in
+    /// seconds ([`Action::MIN_TWITCH_SLOW_SECONDS`] to
+    /// [`Action::MAX_TWITCH_SLOW_SECONDS`]).
+    TwitchSlowMode {
+        /// What to do with slow mode.
+        op: TwitchModeOp,
+        /// Seconds between messages, sent with every call.
+        duration_seconds: u32,
+    },
+    /// Turn subscriber-only chat mode on, off or toggle it. Needs a Twitch
+    /// connection like `twitch_chat_message`.
+    TwitchSubscriberMode {
+        /// What to do with subscriber-only mode.
+        op: TwitchModeOp,
+    },
+    /// Turn shield mode on, off or toggle it
+    /// (`PUT /helix/moderation/shield_mode`). Needs a Twitch connection like
+    /// `twitch_chat_message`.
+    TwitchShieldMode {
+        /// What to do with shield mode.
+        op: TwitchModeOp,
+    },
+    /// Run a commercial on the signed-in user's own channel
+    /// (`POST /helix/channels/commercial`); the channel must be live.
+    /// Needs a Twitch connection like `twitch_chat_message`.
+    TwitchPlayAd {
+        /// Ad length in seconds, one of [`Action::TWITCH_AD_LENGTHS`].
+        length_seconds: u32,
+    },
+    /// Set the stream title and category of the signed-in user's own channel
+    /// (`PATCH /helix/channels`). The category is resolved by name through
+    /// `GET /helix/search/categories` at run time; a name Twitch does not
+    /// list fails the press without changing the title.
+    TwitchSetStreamInfo {
+        /// New stream title: 1 to [`Action::MAX_TWITCH_TITLE_CHARS`]
+        /// characters, no control or invisible characters.
+        title: String,
+        /// Category (game) name to search for; absent keeps the current one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
+    },
+    /// Create a stream marker on the signed-in user's own channel
+    /// (`POST /helix/streams/markers`); the channel must be live. Needs a
+    /// Twitch connection like `twitch_chat_message`.
+    TwitchCreateStreamMarker {
+        /// Marker description: at most [`Action::MAX_TWITCH_MARKER_CHARS`]
+        /// characters, no control or invisible characters; absent is none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
+    /// Create a clip of the signed-in user's own channel
+    /// (`POST /helix/clips`); the channel must be live. The clip id is
+    /// remembered for the run, for `twitch_open_last_clip`.
+    TwitchCreateClip,
+    /// Open the clip `twitch_create_clip` last made in this run in the
+    /// default browser, through the same path as an `open_url` action. Does
+    /// nothing (as an error) before the first clip of the run.
+    TwitchOpenLastClip,
 }
 
 /// Deserializes a present field as `Some`, so an explicit `null` is rejected
@@ -1349,6 +1453,35 @@ pub(crate) fn validate_obs_name(action: &str, field: &str, name: &str) -> Result
         ));
     }
     if name.chars().any(is_invisible_text_character) {
+        return Err(format!(
+            "{action} {field} must not contain invisible format or line/paragraph separator characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a Twitch text field (chat message, stream title): 1 to `max_chars`
+/// characters, without control or invisible characters, so the text Twitch
+/// receives is exactly the one reviewed. Twitch chat and titles have no line
+/// breaks, so every control character is refused.
+pub(crate) fn validate_twitch_text(
+    action: &str,
+    field: &str,
+    value: &str,
+    max_chars: usize,
+) -> Result<(), String> {
+    let chars = value.chars().count();
+    if chars == 0 || chars > max_chars {
+        return Err(format!(
+            "{action} {field} must be 1 to {max_chars} characters"
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "{action} {field} must not contain control characters"
+        ));
+    }
+    if value.chars().any(is_invisible_text_character) {
         return Err(format!(
             "{action} {field} must not contain invisible format or line/paragraph separator characters"
         ));
@@ -1794,6 +1927,41 @@ impl<'de> Deserialize<'de> for Action {
                 source: String,
                 op: StreamlabsAudioOp,
             },
+            TwitchChatMessage {
+                message: String,
+            },
+            TwitchClearChat {},
+            TwitchEmoteMode {
+                op: TwitchModeOp,
+            },
+            TwitchFollowersMode {
+                op: TwitchModeOp,
+                duration_minutes: u32,
+            },
+            TwitchSlowMode {
+                op: TwitchModeOp,
+                duration_seconds: u32,
+            },
+            TwitchSubscriberMode {
+                op: TwitchModeOp,
+            },
+            TwitchShieldMode {
+                op: TwitchModeOp,
+            },
+            TwitchPlayAd {
+                length_seconds: u32,
+            },
+            TwitchSetStreamInfo {
+                title: String,
+                #[serde(default, deserialize_with = "present")]
+                category: Option<String>,
+            },
+            TwitchCreateStreamMarker {
+                #[serde(default, deserialize_with = "present")]
+                description: Option<String>,
+            },
+            TwitchCreateClip {},
+            TwitchOpenLastClip {},
         }
         Ok(match Shape::deserialize(deserializer)? {
             Shape::Volume { delta } => Self::Volume { delta },
@@ -1901,6 +2069,34 @@ impl<'de> Deserialize<'de> for Action {
                 Self::StreamlabsSourceVisibility { scene, source, op }
             }
             Shape::StreamlabsAudio { source, op } => Self::StreamlabsAudio { source, op },
+            Shape::TwitchChatMessage { message } => Self::TwitchChatMessage { message },
+            Shape::TwitchClearChat {} => Self::TwitchClearChat,
+            Shape::TwitchEmoteMode { op } => Self::TwitchEmoteMode { op },
+            Shape::TwitchFollowersMode {
+                op,
+                duration_minutes,
+            } => Self::TwitchFollowersMode {
+                op,
+                duration_minutes,
+            },
+            Shape::TwitchSlowMode {
+                op,
+                duration_seconds,
+            } => Self::TwitchSlowMode {
+                op,
+                duration_seconds,
+            },
+            Shape::TwitchSubscriberMode { op } => Self::TwitchSubscriberMode { op },
+            Shape::TwitchShieldMode { op } => Self::TwitchShieldMode { op },
+            Shape::TwitchPlayAd { length_seconds } => Self::TwitchPlayAd { length_seconds },
+            Shape::TwitchSetStreamInfo { title, category } => {
+                Self::TwitchSetStreamInfo { title, category }
+            }
+            Shape::TwitchCreateStreamMarker { description } => {
+                Self::TwitchCreateStreamMarker { description }
+            }
+            Shape::TwitchCreateClip {} => Self::TwitchCreateClip,
+            Shape::TwitchOpenLastClip {} => Self::TwitchOpenLastClip,
         })
     }
 }
@@ -1936,6 +2132,22 @@ impl Action {
     pub const MAX_OBS_NAME_BYTES: usize = 128;
     /// Maximum `obs_scene` scene name length in UTF-8 bytes.
     pub const MAX_OBS_SCENE_BYTES: usize = Self::MAX_OBS_NAME_BYTES;
+    /// Maximum `twitch_chat_message` message length in characters (Twitch's own limit).
+    pub const MAX_TWITCH_MESSAGE_CHARS: usize = 500;
+    /// Maximum `twitch_set_stream_info` title length in characters (Twitch's own limit).
+    pub const MAX_TWITCH_TITLE_CHARS: usize = 140;
+    /// Maximum `twitch_create_stream_marker` description length in characters (Twitch's own limit).
+    pub const MAX_TWITCH_MARKER_CHARS: usize = 140;
+    /// Maximum `twitch_set_stream_info` category name length in UTF-8 bytes (the OBS name rules).
+    pub const MAX_TWITCH_CATEGORY_BYTES: usize = Self::MAX_OBS_NAME_BYTES;
+    /// The ad lengths `twitch_play_ad` accepts, in seconds (Twitch's own set).
+    pub const TWITCH_AD_LENGTHS: [u32; 6] = [30, 60, 90, 120, 150, 180];
+    /// Longest `twitch_followers_mode` follow time in minutes (Twitch's own limit, 3 months).
+    pub const MAX_TWITCH_FOLLOWER_MINUTES: u32 = 129_600;
+    /// Shortest `twitch_slow_mode` wait in seconds (Twitch's own limit).
+    pub const MIN_TWITCH_SLOW_SECONDS: u32 = 3;
+    /// Longest `twitch_slow_mode` wait in seconds (Twitch's own limit).
+    pub const MAX_TWITCH_SLOW_SECONDS: u32 = 120;
     /// Maximum number of keystrokes in a `macro`.
     pub const MAX_MACRO_STEPS: usize = 64;
     /// Longest wait before a macro keystroke, in milliseconds.
@@ -1996,6 +2208,18 @@ impl Action {
             Self::StreamlabsScene { .. } => "streamlabs_scene",
             Self::StreamlabsSourceVisibility { .. } => "streamlabs_source_visibility",
             Self::StreamlabsAudio { .. } => "streamlabs_audio",
+            Self::TwitchChatMessage { .. } => "twitch_chat_message",
+            Self::TwitchClearChat => "twitch_clear_chat",
+            Self::TwitchEmoteMode { .. } => "twitch_emote_mode",
+            Self::TwitchFollowersMode { .. } => "twitch_followers_mode",
+            Self::TwitchSlowMode { .. } => "twitch_slow_mode",
+            Self::TwitchSubscriberMode { .. } => "twitch_subscriber_mode",
+            Self::TwitchShieldMode { .. } => "twitch_shield_mode",
+            Self::TwitchPlayAd { .. } => "twitch_play_ad",
+            Self::TwitchSetStreamInfo { .. } => "twitch_set_stream_info",
+            Self::TwitchCreateStreamMarker { .. } => "twitch_create_stream_marker",
+            Self::TwitchCreateClip => "twitch_create_clip",
+            Self::TwitchOpenLastClip => "twitch_open_last_clip",
         }
     }
 
@@ -2117,6 +2341,30 @@ impl Action {
                 then, otherwise, ..
             } => then.iter().chain(otherwise).any(Self::uses_streamlabs),
             Self::MultiAction { actions } => actions.iter().any(Self::uses_streamlabs),
+            _ => false,
+        }
+    }
+
+    /// True for a Twitch action (`twitch_*`), or a `multi_action` or
+    /// `conditional` with a Twitch step. No condition reads Twitch.
+    pub fn uses_twitch(&self) -> bool {
+        match self {
+            Self::TwitchChatMessage { .. }
+            | Self::TwitchClearChat
+            | Self::TwitchEmoteMode { .. }
+            | Self::TwitchFollowersMode { .. }
+            | Self::TwitchSlowMode { .. }
+            | Self::TwitchSubscriberMode { .. }
+            | Self::TwitchShieldMode { .. }
+            | Self::TwitchPlayAd { .. }
+            | Self::TwitchSetStreamInfo { .. }
+            | Self::TwitchCreateStreamMarker { .. }
+            | Self::TwitchCreateClip
+            | Self::TwitchOpenLastClip => true,
+            Self::Conditional {
+                then, otherwise, ..
+            } => then.iter().chain(otherwise).any(Self::uses_twitch),
+            Self::MultiAction { actions } => actions.iter().any(Self::uses_twitch),
             _ => false,
         }
     }
@@ -2338,6 +2586,85 @@ impl Action {
                     }
                     _ => Ok(()),
                 }
+            }
+            Self::TwitchChatMessage { message } => validate_twitch_text(
+                "twitch_chat_message",
+                "message",
+                message,
+                Self::MAX_TWITCH_MESSAGE_CHARS,
+            ),
+            Self::TwitchEmoteMode { .. }
+            | Self::TwitchSubscriberMode { .. }
+            | Self::TwitchShieldMode { .. }
+            | Self::TwitchClearChat
+            | Self::TwitchCreateClip
+            | Self::TwitchOpenLastClip => Ok(()),
+            Self::TwitchFollowersMode {
+                duration_minutes, ..
+            } => {
+                if *duration_minutes > Self::MAX_TWITCH_FOLLOWER_MINUTES {
+                    return Err(format!(
+                        "twitch_followers_mode duration_minutes must be at most {}",
+                        Self::MAX_TWITCH_FOLLOWER_MINUTES
+                    ));
+                }
+                Ok(())
+            }
+            Self::TwitchSlowMode {
+                duration_seconds, ..
+            } => {
+                if !(*duration_seconds >= Self::MIN_TWITCH_SLOW_SECONDS
+                    && *duration_seconds <= Self::MAX_TWITCH_SLOW_SECONDS)
+                {
+                    return Err(format!(
+                        "twitch_slow_mode duration_seconds must be between {} and {}",
+                        Self::MIN_TWITCH_SLOW_SECONDS,
+                        Self::MAX_TWITCH_SLOW_SECONDS
+                    ));
+                }
+                Ok(())
+            }
+            Self::TwitchPlayAd { length_seconds } => {
+                if !Self::TWITCH_AD_LENGTHS.contains(length_seconds) {
+                    return Err(format!(
+                        "twitch_play_ad length_seconds must be one of {:?}",
+                        Self::TWITCH_AD_LENGTHS
+                    ));
+                }
+                Ok(())
+            }
+            Self::TwitchSetStreamInfo { title, category } => {
+                validate_twitch_text(
+                    "twitch_set_stream_info",
+                    "title",
+                    title,
+                    Self::MAX_TWITCH_TITLE_CHARS,
+                )?;
+                category.as_deref().map_or(Ok(()), |category| {
+                    if category.len() > Self::MAX_TWITCH_CATEGORY_BYTES {
+                        Err(format!(
+                            "twitch_set_stream_info category must be at most {} bytes",
+                            Self::MAX_TWITCH_CATEGORY_BYTES
+                        ))
+                    } else {
+                        validate_obs_name("twitch_set_stream_info", "category", category)
+                    }
+                })
+            }
+            Self::TwitchCreateStreamMarker { description } => {
+                if let Some(description) = description {
+                    let chars = description.chars().count();
+                    if chars > Self::MAX_TWITCH_MARKER_CHARS
+                        || description.chars().any(char::is_control)
+                        || description.chars().any(is_invisible_text_character)
+                    {
+                        return Err(format!(
+                            "twitch_create_stream_marker description must be at most {} characters without control or invisible characters",
+                            Self::MAX_TWITCH_MARKER_CHARS
+                        ));
+                    }
+                }
+                Ok(())
             }
             Self::Text { text, .. } => {
                 if text.is_empty() || text.len() > Self::MAX_TEXT_BYTES {

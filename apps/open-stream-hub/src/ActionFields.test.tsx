@@ -2,13 +2,14 @@ import { isValidElement } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ActionFields, AppPicker, ObsCombo, ObsConnection, ObsFields, StreamlabsConnection, StreamlabsFields } from './ActionFields';
+import { ActionFields, AppPicker, ObsCombo, ObsConnection, ObsFields, StreamlabsConnection, StreamlabsFields, TwitchConnection, TwitchFields } from './ActionFields';
 import type { AppPickerState } from './ActionFields';
 import type { Invoke } from './profile-session';
-import { obsOperationLabels, streamlabsOperationLabels } from './action-model';
+import { obsOperationLabels, streamlabsOperationLabels, twitchOperationLabels } from './action-model';
 import type { ObsStepAction, StreamlabsStepAction } from './action-model';
 import type { ObsCatalogView, ObsNameKind } from './obs-catalog';
 import type { StreamlabsCatalogView } from './streamlabs-catalog';
+import type { TwitchCatalogView } from './twitch-catalog';
 import type { BindingAction, ObsNameList, StepAction } from './contracts';
 import { VariablesContext } from './variables-context';
 import { choicesOf, hasOption } from './select-markup';
@@ -1019,5 +1020,99 @@ describe('app picker', () => {
     expect(markup.match(/Nothing happens\./g)).toHaveLength(1);
     const both = withDesktop({ type: 'conditional', when: { output_muted: true }, then: [{ type: 'toggle_mute' }], else: [{ type: 'toggle_mute' }] });
     expect(both).not.toContain('Nothing happens.');
+  });
+});
+
+const twitchView = (overrides: Partial<TwitchCatalogView> = {}): TwitchCatalogView => ({
+  desktop: true, status: 'ready', error: null, connection: { state: 'connected', message: 'Signed in to Twitch.' },
+  names: ['Just Chatting', 'Minecraft'], categories: { status: 'ready', names: ['Just Chatting', 'Minecraft'] },
+  refresh: () => {}, search: () => {}, ...overrides,
+});
+
+describe('twitch fields', () => {
+  const renderTwitch = (action: BindingAction, twitch?: TwitchCatalogView) =>
+    renderToStaticMarkup(ActionFields({ action, fader: false, selectorKey: 'k', onChange: () => {}, onSetUpObs: () => {}, twitch }));
+
+  it('edits every operation from one editor with an Operation select and one status', () => {
+    const markup = renderTwitch({ type: 'twitch_clear_chat' }, twitchView());
+    expect(markup).toContain('<label for="twitch-operation">Operation</label>');
+    for (const [type, label] of Object.entries(twitchOperationLabels)) expect(hasOption(markup, type, label)).toBe(true);
+    expect(hasOption(markup, 'twitch_clear_chat', twitchOperationLabels.twitch_clear_chat, true)).toBe(true);
+    expect(markup).toContain('Deletes every chat message on your own channel.');
+    expect(markup).toContain('>Connected</span>');
+    expect(markup.match(/Connects to Twitch over the internet/g)).toHaveLength(1);
+    expectAccessible(markup);
+  });
+
+  it('edits the chat message, the mode ops with their durations, the ad length and the stream info', () => {
+    const message = renderTwitch({ type: 'twitch_chat_message', message: 'hello chat' });
+    expect(message).toContain('<label for="twitch-message">Chat message</label>');
+    expect(message).toContain('>hello chat</textarea>');
+    expect(message).not.toContain('role="alert"');
+    expect(message).toContain('up to 500 characters');
+    expectAccessible(message);
+    const blank = renderTwitch({ type: 'twitch_chat_message', message: '' });
+    expect(blank).toContain('role="alert"');
+    const emote = renderTwitch({ type: 'twitch_emote_mode', op: 'on' });
+    expect(hasOption(emote, 'on', 'Turn on', true)).toBe(true);
+    expect(emote).toContain('Toggle reads the current state from Twitch first');
+    const followers = renderTwitch({ type: 'twitch_followers_mode', op: 'toggle', duration_minutes: 60 });
+    expect(followers).toMatch(/id="twitch-followers-minutes"[^>]*min="0"[^>]*max="129600"/);
+    const slow = renderTwitch({ type: 'twitch_slow_mode', op: 'off', duration_seconds: 30 });
+    expect(slow).toMatch(/id="twitch-slow-seconds"[^>]*min="3"[^>]*max="120"/);
+    const ad = renderTwitch({ type: 'twitch_play_ad', length_seconds: 60 });
+    expect(hasOption(ad, '60', '60 s', true)).toBe(true);
+    expect(hasOption(ad, '45', '45 s', false)).toBe(false);
+    const info = renderTwitch({ type: 'twitch_set_stream_info', title: 'Late', category: 'Just Chatting' }, twitchView());
+    expect(info).toContain('<label for="twitch-title">Stream title</label>');
+    expect(info).toContain('value="Late"');
+    expect(info).toMatch(/id="twitch-category"[^>]*role="combobox"/);
+    expect(info).toContain('value="Just Chatting"');
+    expect(info).not.toContain('field-warning');
+    expectAccessible(info);
+    const unknown = renderTwitch({ type: 'twitch_set_stream_info', title: 'Late', category: 'Chess' }, twitchView());
+    expect(unknown).toContain('Twitch does not list this category right now.');
+    const marker = renderTwitch({ type: 'twitch_create_stream_marker', description: 'boss' });
+    expect(marker).toContain('<label for="twitch-marker-description">Marker description (optional)</label>');
+    expect(marker).toContain('value="boss"');
+    const clip = renderTwitch({ type: 'twitch_create_clip' });
+    expect(clip).toContain('Creates a clip of your own channel');
+    expect(renderTwitch({ type: 'twitch_open_last_clip' })).toContain('default browser');
+  });
+
+  it('shows the status once per editor, not per step, and the category field is a plain input without a list', () => {
+    const inStep = renderTwitch({ type: 'multi_action', actions: [
+      { type: 'twitch_clear_chat' }, { type: 'twitch_emote_mode', op: 'toggle' }, { type: 'streamlabs_transition' },
+    ] });
+    expect(ids(inStep)).toEqual(expect.arrayContaining(['step-1-twitch-operation', 'step-2-twitch-mode-op']));
+    expect(inStep.match(/Connects to Twitch over the internet/g)).toHaveLength(1);
+    expect(inStep.match(/Remote Control on/g)).toHaveLength(1);
+    const plain = renderTwitch({ type: 'twitch_set_stream_info', title: 'Late', category: 'Chess' }, twitchView({ status: 'failed', names: null, categories: null }));
+    expect(plain).not.toMatch(/id="twitch-category"[^>]*role="combobox"/);
+    expect(plain).toContain('Could not reach Twitch; typed names still work.');
+    expect(renderTwitch({ type: 'twitch_set_stream_info', title: 'Late' })).not.toMatch(/id="twitch-category"[^>]*role="combobox"/);
+  });
+
+  it('wires the Refresh press and the Set up button of the connection note', () => {
+    let refreshed = false;
+    let setUp = false;
+    const tree = TwitchConnection({ onSetUp: () => { setUp = true; }, twitch: twitchView({ refresh: () => { refreshed = true; } }) }) as unknown as ReactElement;
+    const buttons = (function collect(node: ReactNode): ReactElement[] {
+      if (!isValidElement(node)) return [];
+      const children = (node.props as { children?: ReactNode }).children;
+      return [node, ...[children].flat().flatMap(collect)];
+    })(tree).filter(element => element.type === 'button');
+    const refresh = buttons.find(element => String((element.props as { className?: string }).className).includes('button compact'))!;
+    (refresh.props as { onClick(): void }).onClick();
+    expect(refreshed).toBe(true);
+    const setup = buttons.find(element => (element.props as { className?: string }).className === 'obs-setup')!;
+    (setup.props as { onClick(): void }).onClick();
+    expect(setUp).toBe(true);
+    const bare = renderToStaticMarkup(TwitchConnection({ twitch: twitchView() }));
+    expect(bare).not.toContain('obs-setup');
+    // The step-level editor (prefix set) renders no connection note.
+    const stepped = renderToStaticMarkup(TwitchFields({ action: { type: 'twitch_clear_chat' }, prefix: 'step-1-', onChange: () => {}, twitch: twitchView() }));
+    expect(stepped).not.toContain('obs-connection');
+    expect(stepped).toContain('id="step-1-twitch-operation"');
   });
 });

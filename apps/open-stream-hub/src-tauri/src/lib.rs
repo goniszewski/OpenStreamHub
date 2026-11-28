@@ -38,6 +38,7 @@ mod speed;
 mod startup;
 mod store;
 mod streamlabs;
+mod twitch;
 #[cfg(test)]
 mod test_profiles;
 mod turns;
@@ -73,6 +74,8 @@ struct AppState {
     obs: obs::ObsState,
     /// The Streamlabs endpoint setting and the held API token.
     streamlabs: streamlabs::StreamlabsState,
+    /// The Twitch client id setting and the held OAuth tokens.
+    twitch: twitch::TwitchState,
     /// Import records and the dry-run-only flag of imported profiles.
     imports: import_flags::ImportFlags,
     /// Serializes artwork jobs (a single-permit async lock), so concurrent
@@ -106,6 +109,7 @@ impl AppState {
         let obs = obs::ObsState::open(app_data.as_deref().map_err(Clone::clone));
         let streamlabs =
             streamlabs::StreamlabsState::open(app_data.as_deref().map_err(Clone::clone));
+        let twitch = twitch::TwitchState::open(app_data.as_deref().map_err(Clone::clone));
         let imports = import_flags::ImportFlags::open(app_data.as_deref().map_err(Clone::clone));
         Self {
             store: Mutex::new(store),
@@ -119,6 +123,7 @@ impl AppState {
             last_profiles,
             obs,
             streamlabs,
+            twitch,
             imports,
             artwork: tauri::async_runtime::Mutex::new(()),
         }
@@ -1251,6 +1256,7 @@ fn demo_start(
         display: None,
         obs: None,
         streamlabs: None,
+        twitch: None,
     };
     run_service(&app, &request, None, ServiceEvents::Demo).inspect_err(|_| {
         let _ = state.sessions.release(&path_hex);
@@ -1675,6 +1681,10 @@ impl session::Runner for AppRunner {
 
     fn streamlabs_launch(&mut self) -> Option<streamlabs::StreamlabsLaunch> {
         self.app.state::<AppState>().streamlabs.for_new_session()
+    }
+
+    fn twitch_launch(&mut self) -> Option<twitch::TwitchLaunch> {
+        self.app.state::<AppState>().twitch.for_new_session()
     }
 
     fn execution_guard(&mut self) -> import_flags::ExecutionGuard {
@@ -2187,6 +2197,61 @@ fn streamlabs_scene_sources(
     state.streamlabs.scene_sources(&scene)
 }
 
+// The Twitch setting (`twitch.rs`), like the Streamlabs one: off by default.
+// The client id is the user's own application's (bring-your-own-app, no secret
+// anywhere); sign-in uses the device code grant and the tokens go to the
+// Keychain and are never returned — replies say only whether they are set.
+#[tauri::command]
+fn twitch_settings(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.get()
+}
+
+#[tauri::command]
+fn set_twitch_settings(
+    state: State<'_, AppState>,
+    settings: twitch::TwitchSettings,
+) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.set(settings)
+}
+
+// `null` forgets the tokens; a two-line access-then-refresh value is the only
+// accepted shape (the sign-in flow stores it; the webview never sends tokens).
+#[tauri::command]
+fn set_twitch_tokens(
+    state: State<'_, AppState>,
+    tokens: Option<String>,
+) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.set_tokens(tokens)
+}
+
+// "Test connection": validates the tokens (refreshing once on a 401) and
+// reads the signed-in user. Never carries a token.
+#[tauri::command(async)]
+fn twitch_status(state: State<'_, AppState>) -> Result<twitch::TwitchConnection, String> {
+    state.twitch.probe()
+}
+
+// Device-code sign-in: start returns the verification URL and user code (the
+// device code stays in the backend); poll answers once per call, and on `done`
+// stores the new tokens in the Keychain.
+#[tauri::command(async)]
+fn twitch_sign_in_start(state: State<'_, AppState>) -> Result<twitch::TwitchSignInView, String> {
+    state.twitch.sign_in_start()
+}
+
+#[tauri::command(async)]
+fn twitch_sign_in_poll(
+    state: State<'_, AppState>,
+) -> Result<twitch::TwitchSignInPollView, String> {
+    state.twitch.sign_in_poll()
+}
+
+// The category (game) names matching `query`, for the editor's category field.
+#[tauri::command(async)]
+fn twitch_categories(state: State<'_, AppState>, query: String) -> Result<Vec<String>, String> {
+    state.twitch.categories(&query)
+}
+
 // The last app other than OpenStreamHub that was frontmost.
 #[tauri::command]
 fn focus_current_app(state: State<'_, AppState>) -> focus::CurrentApp {
@@ -2554,6 +2619,13 @@ pub fn run() {
             streamlabs_status,
             streamlabs_catalog,
             streamlabs_scene_sources,
+            twitch_settings,
+            set_twitch_settings,
+            set_twitch_tokens,
+            twitch_status,
+            twitch_sign_in_start,
+            twitch_sign_in_poll,
+            twitch_categories,
             switch_session_profile,
             session_profile,
             apply_saved_profile,
@@ -2657,6 +2729,7 @@ mod tests {
             last_profiles: startup::LastProfiles::open(Err("no app data".into())),
             obs: obs::ObsState::open(Err("no app data".into())),
             streamlabs: streamlabs::StreamlabsState::open(Err("no app data".into())),
+            twitch: twitch::TwitchState::open(Err("no app data".into())),
             imports: import_flags::ImportFlags::open(Err("no app data".into())),
             artwork: tauri::async_runtime::Mutex::new(()),
         }

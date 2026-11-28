@@ -16,6 +16,7 @@ mod profile;
 mod timer;
 mod variables;
 
+pub mod discord;
 pub mod display_sync;
 pub mod host;
 pub mod macos;

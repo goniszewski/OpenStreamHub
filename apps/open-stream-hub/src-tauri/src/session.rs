@@ -413,6 +413,12 @@ pub struct Session {
     /// the next respawn, which then starts executing; an interruption after
     /// that asks again.
     pending_confirm: bool,
+    /// A saved edit added capabilities the confirmed run did not cover: the
+    /// next respawn waits in `needs_confirmation` instead of executing,
+    /// exactly like a user-started session. Cleared by a resume, or by a
+    /// later swap (a save adding nothing, or a rule/key switch) that replaces
+    /// the profile wholesale.
+    unconfirmed_additions: bool,
     /// Number of profile switches so far.
     profile_generation: u64,
     profile_id: Option<String>,
@@ -606,6 +612,7 @@ impl Session {
             retry_at: None,
             confirmed: false,
             pending_confirm: false,
+            unconfirmed_additions: false,
             profile_generation: 0,
             profile_id: None,
             profile_name,
@@ -922,6 +929,7 @@ impl Session {
             }
             Event::UserResume if self.phase == Phase::NeedsConfirmation => {
                 self.confirmed = true;
+                self.unconfirmed_additions = false;
                 self.retry_at = None;
             }
             Event::ReenumerateFailed { error } if self.reenumeration.is_some() => {
@@ -1075,7 +1083,12 @@ impl Session {
                                 self.confirmed = true;
                                 self.pending_confirm = false;
                             }
-                            if self.execute && !self.confirmed && self.auto_start.is_none() {
+                            if self.execute
+                                && !self.confirmed
+                                && (self.auto_start.is_none()
+                                    || self.unconfirmed_additions
+                                    || self.phase == Phase::NeedsConfirmation)
+                            {
                                 self.phase = Phase::NeedsConfirmation;
                             } else if let Some(at) = self.retry_at.filter(|at| now_ms < *at) {
                                 self.phase = Phase::Reconnecting;
@@ -1810,6 +1823,9 @@ impl<R: Runner> Driver<R> {
     /// could not do (`adds_capabilities`). Anything new — or a swap of a
     /// session that sits in `needs_confirmation` for a profile nobody
     /// confirmed — pauses it, and the resume dialog names the additions.
+    /// An automatic Live session is covered by the one-time Live offer only
+    /// until the first save that adds capabilities: from then on it pauses
+    /// the same way, so nothing new executes unshown.
     /// Stops of the interrupted processes run in one parallel batch. Every
     /// affected session is reported, a refused one with the reason; it keeps
     /// running its previous profile then.
@@ -1909,12 +1925,18 @@ impl<R: Runner> Driver<R> {
         {
             return Err(reason);
         }
+        // Whether the saved edit adds capabilities over the profile the
+        // session runs now. An automatic Live run asked nothing when it
+        // started, so an addition has to be shown before it executes: the
+        // respawn waits in `needs_confirmation`, like a user-started run.
+        let saved_additions = reason == Reason::ProfileSaved
+            && adds_capabilities(&self.sessions[index].request.profile, &profile);
         // A saved swap that adds nothing may restart executing without a new
         // confirmation — unless the session is paused for a profile nobody
         // confirmed, whose pause only a resume ends.
         let covered = reason == Reason::ProfileSaved
             && self.sessions[index].session.phase != Phase::NeedsConfirmation
-            && !adds_capabilities(&self.sessions[index].request.profile, &profile);
+            && !saved_additions;
         // A rule or key switch, or a saved swap with additions, replaces the
         // profile a pending run-mode confirmation covered, so it must not
         // carry the new profile past the user.
@@ -1962,8 +1984,13 @@ impl<R: Runner> Driver<R> {
         if covered {
             self.sessions[index].session.confirmed = true;
         }
+        self.sessions[index].session.unconfirmed_additions = saved_additions;
         let session = &self.sessions[index].session;
-        let paused = session.execute && !session.confirmed && session.auto_start.is_none();
+        let paused = session.execute
+            && !session.confirmed
+            && (session.auto_start.is_none()
+                || session.unconfirmed_additions
+                || session.phase == Phase::NeedsConfirmation);
         let generation = session.profile_generation;
         self.prune();
         Ok((generation, paused))
@@ -4639,6 +4666,60 @@ mod tests {
         driver.resume(&id, 1, 1_000_002).unwrap();
         assert_eq!(starts(&mut driver), 2);
         assert!(driver.runner().starts[1].execute);
+    }
+
+    /// An automatic Live session runs on its saved profile, started by the
+    /// app. Returns the driver and the session id.
+    fn auto_saved_live() -> (Driver<FakeRunner>, String) {
+        let mut driver = auto_driver(AUTO_ON);
+        driver.runner().last_profiles.insert(
+            "KEY-1".into(),
+            (SAVED_ID.into(), crate::test_profiles::folders()),
+        );
+        driver.inventory(vec![keypad("/k")], 0);
+        assert!(driver.runner().starts[0].execute);
+        let id = last(&mut driver).session_id.clone();
+        (driver, id)
+    }
+
+    #[test]
+    fn a_saved_swap_with_new_actions_pauses_an_automatic_live_run_too() {
+        let (mut driver, id) = auto_saved_live();
+        // The save adds a pasted-text action the running profile never had:
+        // the automatic run may not execute it unshown, so it pauses.
+        let applied = driver.apply_saved(SAVED_ID, with_paste(), 100).remove(0);
+        assert!(applied.paused && applied.error.is_none());
+        exit(&mut driver, &id, "", 150);
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.reason, state.profile_generation),
+            (Phase::NeedsConfirmation, Some(Reason::ProfileSaved), 1)
+        );
+        // Nothing restarts on its own while it waits.
+        driver.tick(1_000_000);
+        driver.inventory(vec![keypad("/k")], 1_000_001);
+        assert_eq!(starts(&mut driver), 1);
+        // A resume of the shown generation restarts executing, additions in.
+        driver.resume(&id, 1, 1_000_002).unwrap();
+        assert_eq!(starts(&mut driver), 2);
+        assert!(driver.runner().starts[1].execute);
+        assert_eq!(driver.runner().starts[1].profile.bindings.len(), 2);
+        assert_eq!(phase(&mut driver), Phase::Running);
+    }
+
+    #[test]
+    fn a_saved_swap_without_new_actions_keeps_an_automatic_live_run_executing() {
+        let (mut driver, id) = auto_saved_live();
+        let applied = driver.apply_saved(SAVED_ID, subset(), 100).remove(0);
+        assert_eq!(
+            (applied.profile_generation, applied.paused, applied.error),
+            (1, false, None)
+        );
+        exit(&mut driver, &id, "", 150);
+        assert_eq!(starts(&mut driver), 2);
+        assert!(driver.runner().starts[1].execute);
+        assert!(driver.runner().starts[1].profile.bindings.is_empty());
+        assert_eq!(phase(&mut driver), Phase::Running);
     }
 
     #[test]

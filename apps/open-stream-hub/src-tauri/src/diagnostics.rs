@@ -336,6 +336,12 @@ fn redact_action_payloads(
                 Some("streamlabs_scene") => &["scene", "collection"],
                 Some("streamlabs_source_visibility") => &["scene", "source"],
                 Some("streamlabs_audio") => &["source"],
+                // Twitch actions carry text that leaves this Mac (a chat
+                // message, a stream title, a marker description): redacted
+                // like the other payloads, at any depth.
+                Some("twitch_chat_message") => &["message"],
+                Some("twitch_set_stream_info") => &["title", "category"],
+                Some("twitch_create_stream_marker") => &["description"],
                 _ => &[],
             };
             for &field in fields {

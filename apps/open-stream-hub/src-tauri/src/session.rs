@@ -1196,6 +1196,12 @@ pub trait Runner {
     fn streamlabs_launch(&mut self) -> Option<crate::streamlabs::StreamlabsLaunch> {
         None
     }
+    /// The Twitch client id and tokens, read and kept like
+    /// [`Runner::obs_launch`]; `None` when Twitch is off, has no client id,
+    /// is unsigned or its settings are unreadable.
+    fn twitch_launch(&mut self) -> Option<crate::twitch::TwitchLaunch> {
+        None
+    }
     /// The dry-run-only flags, loaded once per check (`import_flags`). A
     /// list that cannot be read yields a guard that refuses every Execute run.
     fn execution_guard(&mut self) -> ExecutionGuard {
@@ -1639,6 +1645,7 @@ impl<R: Runner> Driver<R> {
         // the module, so an unidentified device's run gets it too.
         request.obs = self.runner.obs_launch();
         request.streamlabs = self.runner.streamlabs_launch();
+        request.twitch = self.runner.twitch_launch();
         let id = if deferred {
             if device.is_none() {
                 return Err(if woke { JUST_WOKE } else { ASLEEP }.into());
@@ -2192,6 +2199,7 @@ impl<R: Runner> Driver<R> {
                 display: None,
                 obs: None,
                 streamlabs: None,
+                twitch: None,
             };
             if let Err(error) = self.begin(request, now_ms, Some((settings, why))) {
                 self.cool_down(device.module, serial, now_ms);
@@ -3055,6 +3063,10 @@ pub mod fake {
         pub streamlabs: Option<crate::streamlabs::StreamlabsLaunch>,
         /// Number of `streamlabs_launch` reads.
         pub streamlabs_reads: usize,
+        /// What `twitch_launch` returns.
+        pub twitch: Option<crate::twitch::TwitchLaunch>,
+        /// Number of `twitch_launch` reads.
+        pub twitch_reads: usize,
         /// Saved profile ids `execution_guard` refuses.
         pub dry_run_only: BTreeSet<String>,
         /// Number of `execution_guard` reads.
@@ -3198,6 +3210,11 @@ pub mod fake {
             self.streamlabs.clone()
         }
 
+        fn twitch_launch(&mut self) -> Option<crate::twitch::TwitchLaunch> {
+            self.twitch_reads += 1;
+            self.twitch.clone()
+        }
+
         fn execution_guard(&mut self) -> ExecutionGuard {
             self.guard_reads += 1;
             ExecutionGuard::with_ids(self.dry_run_only.clone(), self.dry_run_hashes.clone())
@@ -3252,6 +3269,7 @@ pub mod fake {
             display: None,
             obs: None,
             streamlabs: None,
+            twitch: None,
         }
     }
 

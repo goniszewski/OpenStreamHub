@@ -983,6 +983,7 @@ mod tests {
             display: Some(launch(ServiceModule::M4315, APP)),
             obs: None,
             streamlabs: None,
+            twitch: None,
         };
         assert_eq!(
             spawn_display(true, &request),
@@ -1123,6 +1124,7 @@ mod tests {
             display: Some(launch(module, settings)),
             obs: None,
             streamlabs: None,
+            twitch: None,
         };
         let shown = spawn_display(true, &request(flat_keys(), APP, ServiceModule::M4315, true));
         assert_eq!(shown.args, ["--display-sync", "--press-feedback"]);
@@ -1520,6 +1522,7 @@ mod tests {
                 display: Some(launch(module, settings)),
                 obs: None,
                 streamlabs: None,
+                twitch: None,
             };
             assert_eq!(spawn_display(true, &request), SpawnDisplay::default());
         }

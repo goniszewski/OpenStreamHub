@@ -38,10 +38,10 @@ mod speed;
 mod startup;
 mod store;
 mod streamlabs;
-mod twitch;
 #[cfg(test)]
 mod test_profiles;
 mod turns;
+mod twitch;
 mod updates;
 mod variable_carry;
 
@@ -561,8 +561,8 @@ impl AppState {
         // The entry name's base serial: the first connected base, else a
         // synthetic one (a file import remaps sections by position and never
         // requires a matching serial).
-        let base_serial = connected_base_serial()
-            .unwrap_or_else(|| mhz::export::FALLBACK_BASE_SERIAL.to_owned());
+        let base_serial =
+            connected_base_serial().unwrap_or_else(|| mhz::export::FALLBACK_BASE_SERIAL.to_owned());
         // A stable numeric profile id for the entry name: from the saved
         // profile's id when the draft came from one, else from the content.
         let profile_id = match &request.source_profile_id {
@@ -2322,9 +2322,7 @@ fn twitch_sign_in_start(state: State<'_, AppState>) -> Result<twitch::TwitchSign
 }
 
 #[tauri::command(async)]
-fn twitch_sign_in_poll(
-    state: State<'_, AppState>,
-) -> Result<twitch::TwitchSignInPollView, String> {
+fn twitch_sign_in_poll(state: State<'_, AppState>) -> Result<twitch::TwitchSignInPollView, String> {
     state.twitch.sign_in_poll()
 }
 

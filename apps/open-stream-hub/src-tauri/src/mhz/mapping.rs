@@ -323,7 +323,9 @@ fn json_len(text: &str) -> usize {
 
 fn class_reason(func: &str) -> String {
     let reason = match func {
-        f if TWITCH.contains(&f) => "Twitch actions are imported on keys and in multi-tasking steps only",
+        f if TWITCH.contains(&f) => {
+            "Twitch actions are imported on keys and in multi-tasking steps only"
+        }
         f if OBS.contains(&f) => "OBS integration is not supported",
         f if MASTER_CTRL.contains(&f) => "Master CTRL integration is not supported",
         f if id_like(f, "streamlabs-") => "Streamlabs integration is not supported",
@@ -1279,7 +1281,8 @@ impl Mapper {
         let toggle_note = "the official action only toggles; the editor also offers on and off";
         match func {
             "chat-message" => {
-                let Some(message) = node.get("twitchMessage").str().filter(|m| !m.is_empty()) else {
+                let Some(message) = node.get("twitchMessage").str().filter(|m| !m.is_empty())
+                else {
                     return unsupported("no chat message is stored");
                 };
                 let detail = Some(format!("<{} chars>", message.chars().count()));
@@ -1314,14 +1317,16 @@ impl Mapper {
                 toggle_note,
             ),
             "followers-chat" => match node.get("followersChatDuration").index() {
-                Some(minutes) if minutes <= u64::from(Action::MAX_TWITCH_FOLLOWER_MINUTES) => mapped(
-                    Action::TwitchFollowersMode {
-                        op: TwitchModeOp::Toggle,
-                        duration_minutes: minutes as u32,
-                    },
-                    true,
-                    format!("{toggle_note}; the follow time is {minutes} minutes"),
-                ),
+                Some(minutes) if minutes <= u64::from(Action::MAX_TWITCH_FOLLOWER_MINUTES) => {
+                    mapped(
+                        Action::TwitchFollowersMode {
+                            op: TwitchModeOp::Toggle,
+                            duration_minutes: minutes as u32,
+                        },
+                        true,
+                        format!("{toggle_note}; the follow time is {minutes} minutes"),
+                    )
+                }
                 _ => unsupported("the stored follow time is missing or out of range"),
             },
             "slow-chat" => match node.get("slowChatDuration").index() {
@@ -1361,12 +1366,17 @@ impl Mapper {
                         length_seconds: seconds as u32,
                     },
                     false,
-                    format!("runs a {seconds}-second ad on your own channel; the channel must be live"),
+                    format!(
+                        "runs a {seconds}-second ad on your own channel; the channel must be live"
+                    ),
                 ),
                 _ => unsupported("the stored ad length is not one Twitch accepts"),
             },
             "stream-game-title" => {
-                let Some(title) = node.get("streamGameInfoTitle").str().filter(|t| !t.is_empty())
+                let Some(title) = node
+                    .get("streamGameInfoTitle")
+                    .str()
+                    .filter(|t| !t.is_empty())
                 else {
                     return unsupported("no stream title is stored");
                 };

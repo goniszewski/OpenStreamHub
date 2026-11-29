@@ -563,8 +563,10 @@ impl AppState {
         // requires a matching serial).
         let base_serial =
             connected_base_serial().unwrap_or_else(|| mhz::export::FALLBACK_BASE_SERIAL.to_owned());
-        // A stable numeric profile id for the entry name: from the saved
-        // profile's id when the draft came from one, else from the content.
+        // The entry name's numeric id: a CRC-32 of the saved profile's id
+        // when the draft came from one, else of the content (so it changes
+        // with each edit). Only a short, non-unique label — collisions are
+        // possible, and the importer never reads the id back.
         let profile_id = match &request.source_profile_id {
             Some(id) => u64::from(crc32fast::hash(id.as_bytes())),
             None => u64::from(crc32fast::hash(

@@ -40,10 +40,21 @@
 //!   empty tile, but a bound action that cannot be represented refuses the
 //!   whole export, because a silently unbound key would run differently in
 //!   the official app.
+//! - **Two dial shapes round-trip with a representation change** (kept
+//!   because the device behaviour is identical, nothing bound is lost, and
+//!   refusing would block a whole export over it): a profile with flat M131E
+//!   dial bindings (no `dial_functions`) exports as the official single-dial
+//!   shape — an empty `functionList` and the dial node itself holding the
+//!   sides — which our importer reads back as one dial function with the
+//!   same side actions; and dial functions that are all unbound export as
+//!   named empty functions, which our importer reads back as no dial
+//!   functions at all (it drops a function list in which no function has
+//!   bindings).
 //!
 //! The result has been validated only by round-tripping it through our own
 //! importer (`archive` + `json` + `mapping`), never against the official
-//! Windows app.
+//! Windows app. Everything bound round-trips exactly, except the two dial
+//! representations above, which round-trip with the documented change.
 
 use super::mapping;
 use cooltek_sdk_service::{
@@ -298,10 +309,9 @@ fn map_action(
             ))
         }
         Action::OpenUrl { url } => Some(("web-url", json!({"url": url}))),
-        Action::Text { text, press_enter } => Some((
-            "text",
-            json!({"content": text, "afterEnter": press_enter}),
-        )),
+        Action::Text { text, press_enter } => {
+            Some(("text", json!({"content": text, "afterEnter": press_enter})))
+        }
         Action::MultiAction { actions } => {
             if step {
                 ex.refuse(path, "a multi-step action cannot contain another one");
@@ -336,13 +346,30 @@ fn map_action(
             };
             Some(("profile", json!({"dropdownOption": option})))
         }
-        Action::Volume { delta } => Some((
-            "volume-control",
-            json!({
-                "dropdownOption": if *delta > 0 { 0 } else { 1 },
-                "volumeAction": if *delta > 0 { "volume-up" } else { "volume-down" },
-            }),
-        )),
+        Action::Volume { delta } => {
+            // The official format stores only a direction; the importer reads
+            // every step back as `mapping::VOLUME_STEP`, so any other
+            // magnitude would silently change device behaviour.
+            if *delta != mapping::VOLUME_STEP && *delta != -mapping::VOLUME_STEP {
+                ex.refuse(
+                    path,
+                    format!(
+                        "the official format stores only a direction and re-imports every step \
+                         as {}%; this {}% step cannot be exported",
+                        mapping::VOLUME_STEP,
+                        delta
+                    ),
+                );
+                return None;
+            }
+            Some((
+                "volume-control",
+                json!({
+                    "dropdownOption": if *delta > 0 { 0 } else { 1 },
+                    "volumeAction": if *delta > 0 { "volume-up" } else { "volume-down" },
+                }),
+            ))
+        }
         Action::ToggleMute => {
             if place == Place::Rotate {
                 ex.refuse(
@@ -717,10 +744,19 @@ impl Exporter {
         let mut mapped: HashMap<Gesture, (&'static str, Value)> = HashMap::new();
         for (side_key, gesture) in sides {
             let side_path = format!("{path} · {side_key}");
-            let Some((_, serial, action)) = bindings.iter().find(|(g, _, _)| *g == gesture)
-            else {
+            let mut matches = bindings.iter().filter(|(g, _, _)| *g == gesture);
+            let Some((_, serial, action)) = matches.next() else {
                 continue;
             };
+            if matches.next().is_some() {
+                // `validate` lets an any-serial and a per-serial binding share
+                // a selector; picking either one would silently drop the other.
+                self.refuse(
+                    &side_path,
+                    "several bindings match this direction; the official format holds one action, so the export refuses rather than pick one",
+                );
+                continue;
+            }
             if serial.is_some() {
                 self.refuse(&side_path, "a per-serial binding cannot be exported");
                 continue;
@@ -773,7 +809,12 @@ impl Exporter {
         Some(node)
     }
 
-    fn flat_sides<'a>(&self, bindings: &'a [Binding], module: ServiceModule, control: u8) -> Vec<SideBinding<'a>> {
+    fn flat_sides<'a>(
+        &self,
+        bindings: &'a [Binding],
+        module: ServiceModule,
+        control: u8,
+    ) -> Vec<SideBinding<'a>> {
         bindings
             .iter()
             .filter(|b| b.module == module && b.control == control)
@@ -802,7 +843,10 @@ impl Exporter {
                 name,
                 control,
                 &bound,
-                [("right", Gesture::Clockwise), ("left", Gesture::CounterClockwise)],
+                [
+                    ("right", Gesture::Clockwise),
+                    ("left", Gesture::CounterClockwise),
+                ],
             ) {
                 section[key] = node;
             }
@@ -837,7 +881,9 @@ impl Exporter {
     }
 
     /// `dialEncoder`: the dial functions, or the single dial when the
-    /// profile has none. Absent when the profile binds no dial.
+    /// profile has none. Absent when the profile binds no dial. Both the
+    /// flat-dial and the all-unbound-functions shapes re-import with a
+    /// representation change; see the module docs.
     fn dial_section(&mut self, profile: &Profile) -> Option<Value> {
         let sides = [("right", Gesture::Right), ("left", Gesture::Left)];
         if let Some(functions) = &profile.dial_functions {
@@ -908,7 +954,9 @@ impl Exporter {
                     "streamlabsVolumeRange": [0, 100],
                 },
             });
-            for (gesture, serial, action) in self.flat_sides(bindings, ServiceModule::M005S, control) {
+            for (gesture, serial, action) in
+                self.flat_sides(bindings, ServiceModule::M005S, control)
+            {
                 if gesture != Gesture::PositionChanged {
                     self.refuse(
                         &name,
@@ -1034,9 +1082,17 @@ mod tests {
     fn entry_name_follows_the_official_pattern_and_sanitizes_the_serial() {
         assert_eq!(entry_name(2, "MHBS-01 AA").unwrap(), "profile2_MHBS01AA");
         // At most nine digits, whatever the caller passes.
-        assert_eq!(entry_name(u64::MAX, "MHBS01").unwrap(), "profile709551615_MHBS01");
+        assert_eq!(
+            entry_name(u64::MAX, "MHBS01").unwrap(),
+            "profile709551615_MHBS01"
+        );
         let name = entry_name(1_234_567_890_123, "MHBS01").unwrap();
-        let id = name.strip_prefix("profile").unwrap().split('_').next().unwrap();
+        let id = name
+            .strip_prefix("profile")
+            .unwrap()
+            .split('_')
+            .next()
+            .unwrap();
         assert!(id.len() <= 9 && id.bytes().all(|b| b.is_ascii_digit()));
         assert!(entry_name(1, "---").is_err());
         assert!(entry_name(1, &"A".repeat(65)).is_err());
@@ -1107,17 +1163,24 @@ mod tests {
                 json!({"hotkey": {"key": ["Win", "PageUp"], "code": []}}),
             ),
             (
-                Action::OpenUrl { url: "https://example.com/x".into() },
+                Action::OpenUrl {
+                    url: "https://example.com/x".into(),
+                },
                 "web-url",
                 json!({"url": "https://example.com/x"}),
             ),
             (
-                Action::Text { text: "hi".into(), press_enter: true },
+                Action::Text {
+                    text: "hi".into(),
+                    press_enter: true,
+                },
                 "text",
                 json!({"content": "hi", "afterEnter": true}),
             ),
             (
-                Action::Profile { direction: ProfileDirection::Previous },
+                Action::Profile {
+                    direction: ProfileDirection::Previous,
+                },
                 "profile",
                 json!({"dropdownOption": 1}),
             ),
@@ -1132,35 +1195,51 @@ mod tests {
                 json!({"dropdownOption": 2, "volumeAction": "volume-mute"}),
             ),
             (
-                Action::Media { command: MediaCommand::NextTrack },
+                Action::Media {
+                    command: MediaCommand::NextTrack,
+                },
                 "media-track-control",
                 json!({"dropdownOption": 3}),
             ),
             (
-                Action::System { command: SystemCommand::Redo },
+                Action::System {
+                    command: SystemCommand::Redo,
+                },
                 "undo-redo",
                 json!({"dropdownOption": 1}),
             ),
             (
-                Action::System { command: SystemCommand::Screenshot },
+                Action::System {
+                    command: SystemCommand::Screenshot,
+                },
                 "screen-capture",
                 json!({}),
             ),
             (
-                Action::TwitchChatMessage { message: "hey".into() },
+                Action::TwitchChatMessage {
+                    message: "hey".into(),
+                },
                 "chat-message",
                 json!({"twitchMessage": "hey"}),
             ),
             (
-                Action::TwitchSlowMode { op: TwitchModeOp::Toggle, duration_seconds: 30 },
+                Action::TwitchSlowMode {
+                    op: TwitchModeOp::Toggle,
+                    duration_seconds: 30,
+                },
                 "slow-chat",
                 json!({"slowChatDuration": 30}),
             ),
             (
                 Action::MultiAction {
                     actions: vec![
-                        Action::Shortcut { key: "x".into(), modifiers: vec![Modifier::Command] },
-                        Action::OpenUrl { url: "https://example.com".into() },
+                        Action::Shortcut {
+                            key: "x".into(),
+                            modifiers: vec![Modifier::Command],
+                        },
+                        Action::OpenUrl {
+                            url: "https://example.com".into(),
+                        },
                     ],
                 },
                 "multi-tasking",
@@ -1191,12 +1270,40 @@ mod tests {
             hold_ms: 10,
         };
         let cases: Vec<(Action, &str)> = vec![
-            (Action::Timer { seconds: 5, label: None, sound: None }, "timer"),
-            (Action::LaunchApp { bundle_id: "com.apple.Safari".into() }, "launch_app"),
-            (Action::Macro { steps: vec![macro_step] }, "macro"),
+            (
+                Action::Timer {
+                    seconds: 5,
+                    label: None,
+                    sound: None,
+                },
+                "timer",
+            ),
+            (
+                Action::LaunchApp {
+                    bundle_id: "com.apple.Safari".into(),
+                },
+                "launch_app",
+            ),
+            (
+                Action::Macro {
+                    steps: vec![macro_step],
+                },
+                "macro",
+            ),
             (Action::ObsScene { scene: "S".into() }, "obs_scene"),
-            (Action::Shortcut { key: "keypad_1".into(), modifiers: vec![] }, "keypad_1"),
-            (Action::TwitchEmoteMode { op: TwitchModeOp::On }, "only toggles"),
+            (
+                Action::Shortcut {
+                    key: "keypad_1".into(),
+                    modifiers: vec![],
+                },
+                "keypad_1",
+            ),
+            (
+                Action::TwitchEmoteMode {
+                    op: TwitchModeOp::On,
+                },
+                "only toggles",
+            ),
             (Action::SetVolume { percent: 50 }, "set_volume"),
         ];
         for (action, needle) in cases {
@@ -1238,6 +1345,84 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_step_other_than_the_importers_step_refuses_the_export() {
+        // Any magnitude other than the importer's fixed step cannot be
+        // represented, whatever the place.
+        for delta in [3, -3, 10, -10, 100] {
+            let profile = profile_with(
+                "Desk",
+                vec![key_tile("V", Action::Volume { delta })],
+                Vec::new(),
+            );
+            let error = payload(&profile, 7, fixtures::BASE_SERIAL).unwrap_err();
+            assert!(error.contains("cannot be exported"), "{error}");
+            assert!(error.contains("key 1"), "{error}");
+            assert!(error.contains(&format!("this {delta}% step")), "{error}");
+            assert!(
+                error.contains(&format!("as {}%", mapping::VOLUME_STEP)),
+                "{error}"
+            );
+        }
+        for delta in [mapping::VOLUME_STEP, -mapping::VOLUME_STEP] {
+            let profile = profile_with(
+                "Desk",
+                vec![key_tile("V", Action::Volume { delta })],
+                Vec::new(),
+            );
+            let root = exported(&profile);
+            assert_eq!(
+                key_tile_of(&root, 0)["volumeAction"].as_str(),
+                Some(if delta > 0 {
+                    "volume-up"
+                } else {
+                    "volume-down"
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn several_bindings_on_one_rotation_direction_refuse_the_export() {
+        // `validate` lets an any-serial and a per-serial binding share a
+        // selector; neither may be silently picked over the other.
+        for order in [0, 1] {
+            let any_serial = Binding {
+                module: ServiceModule::M003K,
+                control: 0,
+                gesture: Gesture::Clockwise,
+                serial_number: None,
+                action: Action::Volume { delta: 5 },
+            };
+            let per_serial = Binding {
+                module: ServiceModule::M003K,
+                control: 0,
+                gesture: Gesture::Clockwise,
+                serial_number: Some("MHKDFAKE0099".into()),
+                action: Action::Volume { delta: 5 },
+            };
+            let mut bindings = vec![any_serial, per_serial];
+            if order == 1 {
+                bindings.reverse();
+            }
+            bindings.push(Binding {
+                module: ServiceModule::M003K,
+                control: 0,
+                gesture: Gesture::CounterClockwise,
+                serial_number: None,
+                action: Action::Volume { delta: -5 },
+            });
+            let profile = profile_with("Desk", Vec::new(), bindings);
+            let error = payload(&profile, 7, fixtures::BASE_SERIAL).unwrap_err();
+            assert!(error.contains("cannot be exported"), "{error}");
+            assert!(error.contains("Knob 1 · right"), "{error}");
+            assert!(
+                error.contains("several bindings match this direction"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn knob_roller_dial_and_fader_sections_map_their_sides() {
         let mut profile = profile_with("Desk", Vec::new(), Vec::new());
         profile.bindings = vec![
@@ -1260,14 +1445,20 @@ mod tests {
                 control: 1,
                 gesture: Gesture::Up,
                 serial_number: None,
-                action: Action::Shortcut { key: "page_up".into(), modifiers: Vec::new() },
+                action: Action::Shortcut {
+                    key: "page_up".into(),
+                    modifiers: Vec::new(),
+                },
             },
             Binding {
                 module: ServiceModule::M032LE,
                 control: 1,
                 gesture: Gesture::Down,
                 serial_number: None,
-                action: Action::Shortcut { key: "page_down".into(), modifiers: Vec::new() },
+                action: Action::Shortcut {
+                    key: "page_down".into(),
+                    modifiers: Vec::new(),
+                },
             },
             Binding {
                 module: ServiceModule::M005S,
@@ -1300,20 +1491,29 @@ mod tests {
         let roller = &root["rollerBlock"][ROLLER_SERIAL]["right"];
         assert_eq!(roller["btnFunc"].as_str(), Some("hot-key"));
         assert_eq!(roller["up"]["hotkey"]["key"][0].as_str(), Some("PageUp"));
-        assert_eq!(roller["down"]["hotkey"]["key"][0].as_str(), Some("PageDown"));
+        assert_eq!(
+            roller["down"]["hotkey"]["key"][0].as_str(),
+            Some("PageDown")
+        );
         let dial = &root["dialEncoder"][DIAL_SERIAL]["functionList"][0];
         assert_eq!(dial["btnFunc"].as_str(), Some("volume-control"));
         assert_eq!(dial["btnName"].as_str(), Some("Vol"));
         assert_eq!(root["dialEncoder"][DIAL_SERIAL]["functionIndex"], json!(0));
         let fader = &root["sliders5List"][FADER_SERIAL]["2"];
         assert_eq!(fader["btnFunc"].as_str(), Some("volume-control"));
-        assert_eq!(root["sliders5List"][FADER_SERIAL]["0"]["btnFunc"].as_str(), Some(""));
+        assert_eq!(
+            root["sliders5List"][FADER_SERIAL]["0"]["btnFunc"].as_str(),
+            Some("")
+        );
         // Top-level shape.
         assert_eq!(root["serialNumber"].as_str(), Some(fixtures::BASE_SERIAL));
         assert_eq!(root["profileId"], json!(7));
         assert_eq!(root["profileName"].as_str(), Some("Desk"));
         assert_eq!(root["filtered"], json!(true));
-        assert_eq!(root["keypadBtnConfig"][KEYPAD_SERIAL]["totalPage"], json!(1));
+        assert_eq!(
+            root["keypadBtnConfig"][KEYPAD_SERIAL]["totalPage"],
+            json!(1)
+        );
     }
 
     #[test]
@@ -1324,16 +1524,25 @@ mod tests {
             slots: vec![None; KeypadLayout::KEY_COUNT],
             artwork: Default::default(),
         };
-        child.slots[1] = key_tile("P", Action::Profile { direction: ProfileDirection::Previous });
+        child.slots[1] = key_tile(
+            "P",
+            Action::Profile {
+                direction: ProfileDirection::Previous,
+            },
+        );
         let mut root_page = KeypadPage {
             id: KeypadLayout::ROOT_PAGE_ID.into(),
             name: "Root".into(),
             slots: vec![None; KeypadLayout::KEY_COUNT],
             artwork: Default::default(),
         };
-        root_page.slots[2] = Some(KeypadTile::Folder { page_id: "root_key3".into() });
+        root_page.slots[2] = Some(KeypadTile::Folder {
+            page_id: "root_key3".into(),
+        });
         let mut profile = profile_with("Desk", Vec::new(), Vec::new());
-        profile.keypad = Some(KeypadLayout { pages: vec![root_page, child] });
+        profile.keypad = Some(KeypadLayout {
+            pages: vec![root_page, child],
+        });
         let root = exported(&profile);
         let tile = key_tile_of(&root, 2);
         assert_eq!(tile["btnFunc"].as_str(), Some("new-folder"));
@@ -1381,7 +1590,9 @@ mod tests {
                     Some(KeypadTile::Folder { page_id }) => json!({
                         "folder": by_id.get(page_id.as_str()).map_or(&page.name, |p| &p.name),
                     }),
-                    Some(KeypadTile::Action { label, bindings, .. }) => json!({
+                    Some(KeypadTile::Action {
+                        label, bindings, ..
+                    }) => json!({
                         "label": label,
                         "bindings": bindings,
                     }),
@@ -1398,31 +1609,166 @@ mod tests {
         })
     }
 
+    /// Flat dial bindings export as the official single-dial shape (an empty
+    /// `functionList`); our importer reads that back as one dial function
+    /// with the same side actions. The representation change is documented in
+    /// the module docs; nothing bound is lost.
+    #[test]
+    fn flat_dial_bindings_reimport_as_one_dial_function() {
+        let profile = profile_with(
+            "Desk",
+            vec![key_tile(
+                "K",
+                Action::Text {
+                    text: "hi".into(),
+                    press_enter: false,
+                },
+            )],
+            vec![
+                Binding {
+                    module: ServiceModule::M131E,
+                    control: 0,
+                    gesture: Gesture::Right,
+                    serial_number: None,
+                    action: Action::Volume { delta: 5 },
+                },
+                Binding {
+                    module: ServiceModule::M131E,
+                    control: 0,
+                    gesture: Gesture::Left,
+                    serial_number: None,
+                    action: Action::Volume { delta: -5 },
+                },
+            ],
+        );
+        let bytes = build(&profile, 2, fixtures::BASE_SERIAL).unwrap();
+        let second = super::super::convert(&bytes).unwrap();
+        assert_eq!(second.len(), 1);
+        let round = &second[0].profile;
+        // The flat dial bindings became one function with the same sides.
+        assert!(round.bindings.is_empty());
+        let functions = round.dial_functions.as_ref().unwrap();
+        assert_eq!(functions.len(), 1);
+        assert_eq!(functions[0].name, "Dial");
+        assert_eq!(functions[0].bindings.len(), 2);
+        assert_eq!(functions[0].bindings[0].gesture, Gesture::Right);
+        assert_eq!(functions[0].bindings[0].action, Action::Volume { delta: 5 });
+        assert_eq!(functions[0].bindings[1].gesture, Gesture::Left);
+        assert_eq!(
+            functions[0].bindings[1].action,
+            Action::Volume { delta: -5 }
+        );
+        // Everything else round-trips exactly.
+        assert_eq!(canonical(&profile)["pages"], canonical(round)["pages"]);
+        assert_eq!(round.name, "Desk");
+    }
+
+    /// Dial functions that are all unbound export as named empty functions;
+    /// our importer drops a function list in which no function has
+    /// bindings, so they re-import as no dial functions at all. The
+    /// representation change is documented in the module docs; nothing bound
+    /// exists to lose.
+    #[test]
+    fn all_unbound_dial_functions_reimport_as_no_dial_functions() {
+        let mut profile = profile_with(
+            "Desk",
+            vec![key_tile(
+                "K",
+                Action::Text {
+                    text: "hi".into(),
+                    press_enter: false,
+                },
+            )],
+            Vec::new(),
+        );
+        profile.dial_functions = Some(vec![
+            DialFunction {
+                name: "Empty".into(),
+                bindings: Vec::new(),
+            },
+            DialFunction {
+                name: "Also empty".into(),
+                bindings: Vec::new(),
+            },
+        ]);
+        let bytes = build(&profile, 2, fixtures::BASE_SERIAL).unwrap();
+        let second = super::super::convert(&bytes).unwrap();
+        assert_eq!(second.len(), 1);
+        let round = &second[0].profile;
+        assert!(round.dial_functions.is_none());
+        assert!(round.bindings.is_empty());
+        // Everything else round-trips exactly.
+        assert_eq!(canonical(&profile)["pages"], canonical(round)["pages"]);
+        assert_eq!(round.name, "Desk");
+    }
+
     fn roundtrip_fixture() -> Value {
         let root = fixtures::page(vec![
-            fixtures::tile(0, "hot-key", json!({"title": "Copy", "hotkey": {"key": ["Control", "C"], "code": []}})),
-            fixtures::tile(2, "web-url", json!({"title": "Web", "url": "https://example.com/x"})),
-            fixtures::tile(3, "text", json!({"title": "Hi", "content": "hello", "afterEnter": false})),
-            fixtures::tile(4, "multi-tasking", json!({"title": "Seq", "actionList": [
-                {"action": "hot-key", "hotkey": {"key": ["Win", "X"], "code": []}},
-                {"action": "hot-key", "hotkey": {"key": ["U"], "code": []}},
-            ]})),
+            fixtures::tile(
+                0,
+                "hot-key",
+                json!({"title": "Copy", "hotkey": {"key": ["Control", "C"], "code": []}}),
+            ),
+            fixtures::tile(
+                2,
+                "web-url",
+                json!({"title": "Web", "url": "https://example.com/x"}),
+            ),
+            fixtures::tile(
+                3,
+                "text",
+                json!({"title": "Hi", "content": "hello", "afterEnter": false}),
+            ),
+            fixtures::tile(
+                4,
+                "multi-tasking",
+                json!({"title": "Seq", "actionList": [
+                    {"action": "hot-key", "hotkey": {"key": ["Win", "X"], "code": []}},
+                    {"action": "hot-key", "hotkey": {"key": ["U"], "code": []}},
+                ]}),
+            ),
             fixtures::tile(5, "profile", json!({"title": "Next", "dropdownOption": 0})),
-            fixtures::tile(6, "volume-control", json!({"title": "Vol", "dropdownOption": 1, "volumeAction": "volume-down"})),
-            fixtures::tile(7, "volume-control", json!({"title": "Mute", "dropdownOption": 2, "volumeAction": "volume-mute"})),
-            fixtures::tile(8, "media-track-control", json!({"title": "Next track", "dropdownOption": 3})),
-            fixtures::tile(9, "undo-redo", json!({"title": "Redo", "dropdownOption": 1})),
+            fixtures::tile(
+                6,
+                "volume-control",
+                json!({"title": "Vol", "dropdownOption": 1, "volumeAction": "volume-down"}),
+            ),
+            fixtures::tile(
+                7,
+                "volume-control",
+                json!({"title": "Mute", "dropdownOption": 2, "volumeAction": "volume-mute"}),
+            ),
+            fixtures::tile(
+                8,
+                "media-track-control",
+                json!({"title": "Next track", "dropdownOption": 3}),
+            ),
+            fixtures::tile(
+                9,
+                "undo-redo",
+                json!({"title": "Redo", "dropdownOption": 1}),
+            ),
             fixtures::tile(10, "screen-capture", json!({"title": "Shot"})),
-            fixtures::tile(11, "chat-message", json!({"title": "Chat", "twitchMessage": "hey chat"})),
-            fixtures::tile(13, "new-folder", json!({"title": "Tools", "folder": [
-                {"id": 0, "btnFunc": ""},
-                {"id": 1, "btnFunc": "profile", "dropdownOption": 1},
-            ]})),
+            fixtures::tile(
+                11,
+                "chat-message",
+                json!({"title": "Chat", "twitchMessage": "hey chat"}),
+            ),
+            fixtures::tile(
+                13,
+                "new-folder",
+                json!({"title": "Tools", "folder": [
+                    {"id": 0, "btnFunc": ""},
+                    {"id": 1, "btnFunc": "profile", "dropdownOption": 1},
+                ]}),
+            ),
             fixtures::tile(14, "next-page", json!({"title": "Page 2"})),
         ]);
-        let second = fixtures::page(vec![
-            fixtures::tile(1, "text", json!({"content": "page two"})),
-        ]);
+        let second = fixtures::page(vec![fixtures::tile(
+            1,
+            "text",
+            json!({"content": "page two"}),
+        )]);
         json!({
             "serialNumber": fixtures::BASE_SERIAL,
             "profileId": 2,

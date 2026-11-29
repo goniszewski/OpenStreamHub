@@ -535,8 +535,16 @@ impl AppState {
     /// written, and with an unreadable import list nothing is exported. The
     /// `.mhz` carries whatever the profile has (like the JSON export); plugin
     /// secrets never leave. `mhz::export::build` refuses, with a per-item
-    /// report, any bound action the official format cannot represent.
-    fn export_mhz(&self, request: ExportRequest) -> Result<export::ExportResult, String> {
+    /// report, any bound action the official format cannot represent. The
+    /// base serial for the entry name is resolved by the caller (the Tauri
+    /// command enumerates the connected hardware; unit tests pass it in, so
+    /// no test touches the HID layer), and `None` falls back to the
+    /// synthetic serial.
+    fn export_mhz(
+        &self,
+        request: ExportRequest,
+        base_serial: Option<String>,
+    ) -> Result<export::ExportResult, String> {
         let app_data = self.app_data.as_deref().map_err(Clone::clone)?;
         let mut request = request;
         let given_hash = import_flags::content_hash(&request.profile);
@@ -558,11 +566,11 @@ impl AppState {
             Ok(())
         })?;
         replay::validate_profile(&request.profile)?;
-        // The entry name's base serial: the first connected base, else a
-        // synthetic one (a file import remaps sections by position and never
-        // requires a matching serial).
+        // The entry name's base serial: the caller's first connected base,
+        // else a synthetic one (a file import remaps sections by position
+        // and never requires a matching serial).
         let base_serial =
-            connected_base_serial().unwrap_or_else(|| mhz::export::FALLBACK_BASE_SERIAL.to_owned());
+            base_serial.unwrap_or_else(|| mhz::export::FALLBACK_BASE_SERIAL.to_owned());
         // The entry name's numeric id: a CRC-32 of the saved profile's id
         // when the draft came from one, else of the content (so it changes
         // with each edit). Only a short, non-unique label — collisions are
@@ -1123,13 +1131,17 @@ fn connected_base_serial() -> Option<String> {
 // Writes one profile as an official MasterHUB `.mhz` file under
 // `<app data>/exports/`, like the JSON export but in the official format.
 // Any bound action the official format cannot represent refuses the export
-// with a per-item report.
+// with a per-item report. The entry name's base serial is the first
+// connected base, else a synthetic one (a file import remaps sections by
+// position and never requires a matching serial); like every other hardware
+// access, the enumeration happens here at the command layer.
 #[tauri::command]
 fn export_mhz(
     state: State<'_, AppState>,
     request: ExportRequest,
 ) -> Result<export::ExportResult, String> {
-    state.export_mhz(request)
+    let base_serial = connected_base_serial();
+    state.export_mhz(request, base_serial)
 }
 
 /// `export_quick_map` arguments.
@@ -3579,10 +3591,13 @@ mod tests {
         let (directory, state, _imported) = imported_state();
         let profile = mappable_profile();
         let result = state
-            .export_mhz(ExportRequest {
-                profile: profile.clone(),
-                source_profile_id: Some("saved-1".into()),
-            })
+            .export_mhz(
+                ExportRequest {
+                    profile: profile.clone(),
+                    source_profile_id: Some("saved-1".into()),
+                },
+                Some("M4315-123456".into()),
+            )
             .unwrap();
         assert!(result.path.ends_with(".mhz"), "{}", result.path);
         assert!(result.path.contains("/exports/desk-"), "{}", result.path);
@@ -3592,11 +3607,34 @@ mod tests {
         // back to exactly the exported profile.
         let contents = mhz::archive::read(&bytes).unwrap();
         assert_eq!(contents.profiles.len(), 1);
-        assert!(!contents.profiles[0].entry_serial.is_empty());
+        // The entry name carries the passed serial, reduced to its letters
+        // and digits as the official format requires (the hyphen goes).
+        assert_eq!(contents.profiles[0].entry_serial, "M4315123456");
         let converted = mhz::convert(&bytes).unwrap();
         assert_eq!(converted.len(), 1);
         assert_eq!(converted[0].profile, profile);
         let _ = directory;
+    }
+
+    #[test]
+    fn an_mhz_export_without_a_base_serial_uses_the_fallback_serial() {
+        let (_directory, state, _imported) = imported_state();
+        let profile = mappable_profile();
+        let result = state
+            .export_mhz(
+                ExportRequest {
+                    profile,
+                    source_profile_id: None,
+                },
+                None,
+            )
+            .unwrap();
+        let bytes = std::fs::read(&result.path).unwrap();
+        let contents = mhz::archive::read(&bytes).unwrap();
+        assert_eq!(
+            contents.profiles[0].entry_serial,
+            mhz::export::FALLBACK_BASE_SERIAL
+        );
     }
 
     #[test]
@@ -3615,10 +3653,13 @@ mod tests {
             sound: None,
         };
         let error = state
-            .export_mhz(ExportRequest {
-                profile,
-                source_profile_id: None,
-            })
+            .export_mhz(
+                ExportRequest {
+                    profile,
+                    source_profile_id: None,
+                },
+                None,
+            )
             .unwrap_err();
         assert!(
             error.contains("cannot be exported as an official .mhz file"),
@@ -3642,10 +3683,13 @@ mod tests {
                 .contains_key(&import_flags::content_hash(&profile))
         );
         let result = state
-            .export_mhz(ExportRequest {
-                profile: profile.clone(),
-                source_profile_id: Some(imported.id.clone()),
-            })
+            .export_mhz(
+                ExportRequest {
+                    profile: profile.clone(),
+                    source_profile_id: Some(imported.id.clone()),
+                },
+                None,
+            )
             .unwrap();
         assert!(result.path.ends_with(".mhz"));
         assert!(

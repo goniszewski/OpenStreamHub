@@ -121,7 +121,7 @@ Wider hardware acceptance of the experimental key display sync (one M4315 sessio
 
 ## Next software work (agreed 22 October 2026)
 
-Updated 28 November 2026 after the streaming integrations landed: the 12 `twitch_*` actions (bring-your-own client id, device-code sign-in, Keychain tokens), the Streamlabs audit (resource-id redaction), the unwired Discord IPC client with its spike plan, and the verified API notes ([integrations](research/integrations-api-verification.md)) are on `develop`. Open acceptance steps: a live Twitch account, a real Streamlabs Desktop transport check, the Discord spike, and a hardware session for the remaining device checks. Automatic Live runs now pause for confirmation when a save adds capabilities (issue #24, fixed locally on `fix/issue-24-auto-confirm`).
+Updated 28 November 2026 after the streaming integrations landed: the 12 `twitch_*` actions (bring-your-own client id, device-code sign-in, Keychain tokens), the Streamlabs audit (resource-id redaction), the unwired Discord IPC client with its spike plan, and the verified API notes ([integrations](research/integrations-api-verification.md)) are on `develop`. Open acceptance steps: a live Twitch account, a real Streamlabs Desktop transport check, the Discord spike, and a hardware session for the remaining device checks. Automatic Live runs now pause for confirmation when a save adds capabilities (issue #24, fixed in pull request #58).
 
 Taken in this order after the lighting hardware checks:
 

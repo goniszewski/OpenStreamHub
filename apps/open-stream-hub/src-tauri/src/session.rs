@@ -669,6 +669,23 @@ impl Session {
         self.phase == Phase::Stopped && self.service.is_none()
     }
 
+    /// An executing run that nobody confirmed pauses instead of respawning:
+    /// a user-started run always, an automatic one once a save added
+    /// capabilities it never showed the user, and any run that already waits
+    /// for a confirmation. The `NeedsConfirmation` arm keeps a session
+    /// already waiting there (e.g. an automatic run paused after a crash, or
+    /// paused by an earlier adding save) from restarting executing on respawn
+    /// without a resume. The respawn gate in `reconcile` and the post-apply
+    /// pause in `Driver::replace_profile` must agree, so they share this one
+    /// predicate.
+    fn pauses_unconfirmed_on_respawn(&self) -> bool {
+        self.execute
+            && !self.confirmed
+            && (self.auto_start.is_none()
+                || self.unconfirmed_additions
+                || self.phase == Phase::NeedsConfirmation)
+    }
+
     pub fn state(&self, next_attempt_in_ms: Option<u64>) -> SessionState {
         SessionState {
             session_id: self.session_id.clone(),
@@ -1083,12 +1100,7 @@ impl Session {
                                 self.confirmed = true;
                                 self.pending_confirm = false;
                             }
-                            if self.execute
-                                && !self.confirmed
-                                && (self.auto_start.is_none()
-                                    || self.unconfirmed_additions
-                                    || self.phase == Phase::NeedsConfirmation)
-                            {
+                            if self.pauses_unconfirmed_on_respawn() {
                                 self.phase = Phase::NeedsConfirmation;
                             } else if let Some(at) = self.retry_at.filter(|at| now_ms < *at) {
                                 self.phase = Phase::Reconnecting;
@@ -1986,11 +1998,7 @@ impl<R: Runner> Driver<R> {
         }
         self.sessions[index].session.unconfirmed_additions = saved_additions;
         let session = &self.sessions[index].session;
-        let paused = session.execute
-            && !session.confirmed
-            && (session.auto_start.is_none()
-                || session.unconfirmed_additions
-                || session.phase == Phase::NeedsConfirmation);
+        let paused = session.pauses_unconfirmed_on_respawn();
         let generation = session.profile_generation;
         self.prune();
         Ok((generation, paused))

@@ -230,6 +230,8 @@ export const en = {
   'transfer.duplicate': 'Duplicate',
   'transfer.exportTip': 'Write this profile to a JSON file in the app\'s exports folder',
   'transfer.export': 'Export',
+  'transfer.mhzExportTip': 'Write this profile as an official MasterHUB .mhz file in the app\'s exports folder. The export is refused, with a list of the controls, when the profile holds an action the official format cannot represent. Key pictures and dial images are not included.',
+  'transfer.mhzExport': 'Export .mhz',
   'transfer.importTip': 'Import a profile from a JSON file. You can also drop a file onto this page.',
   'transfer.import': 'Import',
   'transfer.importLabel': 'Import profile JSON file',

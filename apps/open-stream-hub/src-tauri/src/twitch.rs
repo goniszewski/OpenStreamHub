@@ -179,9 +179,8 @@ impl TwitchState {
         let vault: Box<dyn PasswordVault> =
             Box::new(crate::keychain::Keychain(crate::keychain::TWITCH_TOKENS));
         #[cfg(all(target_os = "macos", not(test), debug_assertions))]
-        let vault: Box<dyn PasswordVault> = Box::new(crate::keychain::DevKeychain(
-            crate::keychain::TWITCH_TOKENS,
-        ));
+        let vault: Box<dyn PasswordVault> =
+            Box::new(crate::keychain::DevKeychain(crate::keychain::TWITCH_TOKENS));
         #[cfg(not(all(target_os = "macos", not(test))))]
         let vault: Box<dyn PasswordVault> = Box::new(crate::keychain::MemoryOnly);
         Self::open_with_vault(app_data, vault)
@@ -260,7 +259,12 @@ impl TwitchState {
     /// contain a token; a refusing vault still leaves them held for this
     /// launch and says so.
     pub fn set_tokens(&self, tokens: Option<String>) -> Result<TwitchSettingsView, String> {
-        let tokens = tokens.map(|item| parse_token_item(&item).ok_or("the Twitch tokens are not two lines of text".to_string())).transpose()?;
+        let tokens = tokens
+            .map(|item| {
+                parse_token_item(&item)
+                    .ok_or("the Twitch tokens are not two lines of text".to_string())
+            })
+            .transpose()?;
         *self
             .vault_read
             .lock()
@@ -326,18 +330,30 @@ impl TwitchState {
             return Ok(TwitchConnection::describe(TwitchProbe::Off, &settings));
         }
         if settings.client_id()?.is_none() {
-            return Ok(TwitchConnection::describe(TwitchProbe::NoClientId, &settings));
+            return Ok(TwitchConnection::describe(
+                TwitchProbe::NoClientId,
+                &settings,
+            ));
         }
         if self.held_tokens().is_none() {
-            return Ok(TwitchConnection::describe(TwitchProbe::SignInNeeded, &settings));
+            return Ok(TwitchConnection::describe(
+                TwitchProbe::SignInNeeded,
+                &settings,
+            ));
         }
         // Heal a rotated refresh token in the vault: validate refreshes once.
         let client = self.client(true)?;
         let status = client.probe();
-        if matches!(status, TwitchStatus::TokenRefused | TwitchStatus::DifferentClient) {
+        if matches!(
+            status,
+            TwitchStatus::TokenRefused | TwitchStatus::DifferentClient
+        ) {
             // keep the stored pair; the panel tells the user to sign in again
         }
-        Ok(TwitchConnection::describe(TwitchProbe::Done(status), &settings))
+        Ok(TwitchConnection::describe(
+            TwitchProbe::Done(status),
+            &settings,
+        ))
     }
 
     /// Starts the device sign-in and holds the device code. Returns what the
@@ -575,7 +591,10 @@ mod tests {
         );
         let parsed: TwitchSettings =
             serde_json::from_str(r#"{"enabled":true,"client_id":"abc123DEF"}"#).unwrap();
-        assert_eq!(parsed.client_id().unwrap().unwrap().to_string(), "abc123DEF");
+        assert_eq!(
+            parsed.client_id().unwrap().unwrap().to_string(),
+            "abc123DEF"
+        );
         for bad in [
             r#"{"enabled":true}"#,
             r#"{"enabled":true,"client_id":"abc def"}"#,
@@ -601,19 +620,16 @@ mod tests {
             args,
             ["--twitch-client-id", CLIENT_ID, "--twitch-token-stdin"]
         );
-        assert!(args.iter().all(|arg| !arg.to_string_lossy().contains("s3cret")));
+        assert!(
+            args.iter()
+                .all(|arg| !arg.to_string_lossy().contains("s3cret"))
+        );
         let lines = tokens_stdin(Some(&with)).unwrap();
         assert_eq!(lines, format!("{ACCESS}\n{REFRESH}\n").into_bytes());
         // The service reads exactly those two lines back.
         let mut cursor = std::io::Cursor::new(lines);
-        assert_eq!(
-            TwitchToken::read_line(&mut cursor).unwrap(),
-            with.access
-        );
-        assert_eq!(
-            TwitchToken::read_line(&mut cursor).unwrap(),
-            with.refresh
-        );
+        assert_eq!(TwitchToken::read_line(&mut cursor).unwrap(), with.access);
+        assert_eq!(TwitchToken::read_line(&mut cursor).unwrap(), with.refresh);
         assert!(!format!("{with:?}").contains("s3cret"));
     }
 
@@ -633,7 +649,10 @@ mod tests {
             format!(r#"{{"enabled":true,"client_id":"{CLIENT_ID}","tokens_set":true}}"#)
         );
         let stored_item = format!("{ACCESS}\n{REFRESH}\n");
-        assert_eq!(vault.stored.lock().unwrap().as_deref(), Some(stored_item.as_str()));
+        assert_eq!(
+            vault.stored.lock().unwrap().as_deref(),
+            Some(stored_item.as_str())
+        );
         assert_eq!(state.for_new_session(), Some(launch()));
         let path = directory.path().join(FILE_NAME);
         assert!(!std::fs::read_to_string(&path).unwrap().contains("s3cret"));
@@ -649,7 +668,11 @@ mod tests {
             TwitchState::open_with_vault(Ok(directory.path()), Box::new(vault.clone()));
         assert_eq!(*vault.loads.lock().unwrap(), loads, "not read at launch");
         assert!(relaunched.get().unwrap().tokens_set);
-        assert_eq!(*vault.loads.lock().unwrap(), loads + 1, "read once per launch");
+        assert_eq!(
+            *vault.loads.lock().unwrap(),
+            loads + 1,
+            "read once per launch"
+        );
         assert_eq!(relaunched.for_new_session(), Some(launch()));
         assert!(!relaunched.set_tokens(None).unwrap().tokens_set);
         assert_eq!(*vault.stored.lock().unwrap(), None);
@@ -711,11 +734,7 @@ mod tests {
             assert_eq!(state.for_new_session(), None);
             assert_eq!(std::fs::read(&path).unwrap(), bytes, "the file was changed");
         }
-        assert!(
-            TwitchState::open(Err("no app data".into()))
-                .get()
-                .is_err()
-        );
+        assert!(TwitchState::open(Err("no app data".into())).get().is_err());
     }
 
     #[test]
@@ -751,18 +770,25 @@ mod tests {
                 "failed"
             ]
         );
-        assert!(describe(TwitchProbe::NoClientId).message.contains("dev.twitch.tv"));
+        assert!(
+            describe(TwitchProbe::NoClientId)
+                .message
+                .contains("dev.twitch.tv")
+        );
     }
 
     #[test]
     fn a_probe_never_talks_to_twitch_while_off_without_a_client_id_or_unsigned() {
         let directory = tempfile::tempdir().unwrap();
-        let state = TwitchState::open_with_vault(Ok(directory.path()), Box::new(FakeVault::default()));
+        let state =
+            TwitchState::open_with_vault(Ok(directory.path()), Box::new(FakeVault::default()));
         assert_eq!(state.probe().unwrap().state, "off");
-        state.set(TwitchSettings {
-            enabled: true,
-            client_id: String::new(),
-        }).unwrap();
+        state
+            .set(TwitchSettings {
+                enabled: true,
+                client_id: String::new(),
+            })
+            .unwrap();
         assert_eq!(state.probe().unwrap().state, "client_id_needed");
         state.set(on()).unwrap();
         assert_eq!(state.probe().unwrap().state, "sign_in_needed");
@@ -772,21 +798,32 @@ mod tests {
         state.set_tokens(Some(token_item())).unwrap();
         let connection = state.probe().unwrap();
         assert!(
-            ["failed", "connected", "token_refused", "different_client"].contains(&connection.state),
+            ["failed", "connected", "token_refused", "different_client"]
+                .contains(&connection.state),
             "{connection:?}"
         );
         assert!(!format!("{connection:?}").contains("s3cret"));
         // The category listing needs the same configuration.
-        assert!(state.categories("Just Chatting").is_ok() || state.categories("Just Chatting").is_err());
+        assert!(
+            state.categories("Just Chatting").is_ok() || state.categories("Just Chatting").is_err()
+        );
         let error = state.categories(&"x".repeat(200)).unwrap_err();
         assert!(error.contains("longer than"), "{error}");
         // Sign-in without a client id is refused before any request.
-        state.set(TwitchSettings {
-            enabled: true,
-            client_id: String::new(),
-        }).unwrap();
+        state
+            .set(TwitchSettings {
+                enabled: true,
+                client_id: String::new(),
+            })
+            .unwrap();
         assert!(state.sign_in_start().unwrap_err().contains("client id"));
-        assert!(state.sign_in_poll().unwrap_err().contains("sign-in is in progress") || state.sign_in_poll().unwrap_err().contains("client id"));
+        assert!(
+            state
+                .sign_in_poll()
+                .unwrap_err()
+                .contains("sign-in is in progress")
+                || state.sign_in_poll().unwrap_err().contains("client id")
+        );
     }
 
     #[test]
@@ -810,6 +847,9 @@ mod tests {
             assert!(!text.contains("s3cret"), "{text}");
             assert!(poll.status.len() <= 10);
         }
-        assert_eq!(serde_json::to_string(&TwitchSignInPollView::done(14820)).unwrap(), r#"{"status":"done","expires_in":14820}"#);
+        assert_eq!(
+            serde_json::to_string(&TwitchSignInPollView::done(14820)).unwrap(),
+            r#"{"status":"done","expires_in":14820}"#
+        );
     }
 }

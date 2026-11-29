@@ -767,6 +767,19 @@ export class ProfileSession {
     finally { this.set({ busy: null }); }
   }
 
+  // The same export in the official MasterHUB .mhz format: the backend refuses, listing every control it cannot represent,
+  // when the profile holds an action the official format has no equivalent for.
+  async exportMhz() {
+    if (!this.state.ready || this.state.busy !== null) return;
+    const snapshot = structuredClone(this.state.draft.profile);
+    this.set({ busy: 'Exporting .mhz', error: null, notice: null, exportResult: null });
+    try {
+      const exportResult = await this.invoke<ExportResult>('export_mhz', { request: { profile: snapshot, sourceProfileId: this.state.draft.sourceId ?? null } });
+      this.set({ exportResult });
+    } catch (reason) { this.set({ error: `Could not export .mhz: ${errorMessage(reason)}` }); }
+    finally { this.set({ busy: null }); }
+  }
+
   // Discards any in-flight preview, for example after the selection changes.
   clearPreview() {
     this.sequence.preview += 1;

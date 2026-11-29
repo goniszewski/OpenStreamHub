@@ -38,10 +38,10 @@ mod speed;
 mod startup;
 mod store;
 mod streamlabs;
-mod twitch;
 #[cfg(test)]
 mod test_profiles;
 mod turns;
+mod twitch;
 mod updates;
 mod variable_carry;
 
@@ -526,6 +526,76 @@ impl AppState {
         let mut result = export::export(&request.profile, app_data, export::now_seconds()?)?;
         result.dropped_secrets = dropped_secrets;
         Ok(result)
+    }
+
+    /// Writes an official MasterHUB `.mhz` export under `<app data>/exports/`,
+    /// next to the JSON export. The flag behaviour is exactly the JSON
+    /// export's: when the draft's source or content is dry-run only, the
+    /// exported content's hash is flagged (and pinned) before the file is
+    /// written, and with an unreadable import list nothing is exported. The
+    /// `.mhz` carries whatever the profile has (like the JSON export); plugin
+    /// secrets never leave. `mhz::export::build` refuses, with a per-item
+    /// report, any bound action the official format cannot represent. The
+    /// base serial for the entry name is resolved by the caller (the Tauri
+    /// command enumerates the connected hardware; unit tests pass it in, so
+    /// no test touches the HID layer), and `None` falls back to the
+    /// synthetic serial.
+    fn export_mhz(
+        &self,
+        request: ExportRequest,
+        base_serial: Option<String>,
+    ) -> Result<export::ExportResult, String> {
+        let app_data = self.app_data.as_deref().map_err(Clone::clone)?;
+        let mut request = request;
+        let given_hash = import_flags::content_hash(&request.profile);
+        let dropped_secrets = plugins::strip_secrets(&mut request.profile, app_data);
+        let hash = import_flags::content_hash(&request.profile);
+        self.with_store(|store| {
+            let records = self.imports.load()?;
+            let flagged = records.flagged_hashes.contains_key(&given_hash)
+                || request
+                    .source_profile_id
+                    .as_deref()
+                    .is_some_and(|id| records.dry_run_only().contains(id));
+            if flagged && request.profile.binding_count() > 0 {
+                self.imports.update(&saved_hashes(store)?, |records| {
+                    records.flag_hash(&hash, true);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?;
+        replay::validate_profile(&request.profile)?;
+        // The entry name's base serial: the caller's first connected base,
+        // else a synthetic one (a file import remaps sections by position
+        // and never requires a matching serial).
+        let base_serial =
+            base_serial.unwrap_or_else(|| mhz::export::FALLBACK_BASE_SERIAL.to_owned());
+        // The entry name's numeric id: a CRC-32 of the saved profile's id
+        // when the draft came from one, else of the content (so it changes
+        // with each edit). Only a short, non-unique label — collisions are
+        // possible, and the importer never reads the id back.
+        let profile_id = match &request.source_profile_id {
+            Some(id) => u64::from(crc32fast::hash(id.as_bytes())),
+            None => u64::from(crc32fast::hash(
+                &serde_json::to_vec(&request.profile).map_err(|error| error.to_string())?,
+            )),
+        };
+        let bytes = mhz::export::build(&request.profile, profile_id, &base_serial)?;
+        let directory = app_data.join(export::DIRECTORY);
+        let (_, stamp) = diagnostics::utc_stamps(export::now_seconds()?);
+        let path = export::write_new(
+            &directory,
+            &export::mhz_file_name(&export::slug(&request.profile.name), &stamp),
+            &bytes,
+            "exported .mhz profile",
+        )?;
+        export::prune_per_slug(&directory, export::KEEP_EXPORTS, export::mhz_stamp);
+        Ok(export::ExportResult {
+            path: path.to_string_lossy().into_owned(),
+            bytes: bytes.len() as u64,
+            dropped_secrets,
+        })
     }
 
     /// Deletes a saved profile. Its import record (if any) becomes a
@@ -1046,6 +1116,32 @@ fn export_profile(
     request: ExportRequest,
 ) -> Result<export::ExportResult, String> {
     state.export_profile(request)
+}
+
+/// The serial of the first connected MasterHUB base, for the `.mhz` entry
+/// name; None when no base is connected (the export then uses a synthetic
+/// serial, which a file import never requires to match).
+fn connected_base_serial() -> Option<String> {
+    let registry = cooltek_sdk_masterhub::DeviceRegistry::new().ok()?;
+    lighting::base_modules(&registry.devices())
+        .into_iter()
+        .find_map(|base| base.serial_number)
+}
+
+// Writes one profile as an official MasterHUB `.mhz` file under
+// `<app data>/exports/`, like the JSON export but in the official format.
+// Any bound action the official format cannot represent refuses the export
+// with a per-item report. The entry name's base serial is the first
+// connected base, else a synthetic one (a file import remaps sections by
+// position and never requires a matching serial); like every other hardware
+// access, the enumeration happens here at the command layer.
+#[tauri::command]
+fn export_mhz(
+    state: State<'_, AppState>,
+    request: ExportRequest,
+) -> Result<export::ExportResult, String> {
+    let base_serial = connected_base_serial();
+    state.export_mhz(request, base_serial)
 }
 
 /// `export_quick_map` arguments.
@@ -2240,9 +2336,7 @@ fn twitch_sign_in_start(state: State<'_, AppState>) -> Result<twitch::TwitchSign
 }
 
 #[tauri::command(async)]
-fn twitch_sign_in_poll(
-    state: State<'_, AppState>,
-) -> Result<twitch::TwitchSignInPollView, String> {
+fn twitch_sign_in_poll(state: State<'_, AppState>) -> Result<twitch::TwitchSignInPollView, String> {
     state.twitch.sign_in_poll()
 }
 
@@ -2571,6 +2665,7 @@ pub fn run() {
             mark_all_profiles_for_review,
             validate_profile,
             export_profile,
+            export_mhz,
             export_quick_map,
             reveal_quick_map,
             replay_demo,
@@ -3436,6 +3531,174 @@ mod tests {
                 .unwrap()
                 .flagged_hashes
                 .contains_key(&import_flags::content_hash(&stripped))
+        );
+    }
+
+    /// A schema-5 profile whose every action has an official counterpart.
+    fn mappable_profile() -> Profile {
+        use cooltek_sdk_service::{
+            Action, Binding, KeypadBinding, KeypadLayout, KeypadPage, KeypadTile, Modifier,
+        };
+        let mut slots: Vec<Option<KeypadTile>> = vec![None; KeypadLayout::KEY_COUNT];
+        slots[0] = Some(KeypadTile::Action {
+            label: "Copy".into(),
+            bindings: vec![KeypadBinding {
+                gesture: Gesture::Pressed,
+                serial_number: None,
+                action: Action::Shortcut {
+                    key: "c".into(),
+                    modifiers: vec![Modifier::Control],
+                },
+            }],
+            faces: Vec::new(),
+        });
+        Profile {
+            schema_version: Profile::CURRENT_SCHEMA,
+            name: "Desk".into(),
+            bindings: vec![
+                Binding {
+                    module: ServiceModule::M003K,
+                    control: 0,
+                    gesture: Gesture::Clockwise,
+                    serial_number: None,
+                    action: Action::Volume { delta: 5 },
+                },
+                Binding {
+                    module: ServiceModule::M003K,
+                    control: 0,
+                    gesture: Gesture::CounterClockwise,
+                    serial_number: None,
+                    action: Action::Volume { delta: -5 },
+                },
+            ],
+            keypad: Some(KeypadLayout {
+                pages: vec![KeypadPage {
+                    id: KeypadLayout::ROOT_PAGE_ID.into(),
+                    name: "Root".into(),
+                    slots,
+                    artwork: Default::default(),
+                }],
+            }),
+            dial_functions: None,
+            dial_display: None,
+            screen_brightness: None,
+            variables: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_mhz_export_writes_an_archive_that_imports_back_as_the_same_profile() {
+        let (directory, state, _imported) = imported_state();
+        let profile = mappable_profile();
+        let result = state
+            .export_mhz(
+                ExportRequest {
+                    profile: profile.clone(),
+                    source_profile_id: Some("saved-1".into()),
+                },
+                Some("M4315-123456".into()),
+            )
+            .unwrap();
+        assert!(result.path.ends_with(".mhz"), "{}", result.path);
+        assert!(result.path.contains("/exports/desk-"), "{}", result.path);
+        let bytes = std::fs::read(&result.path).unwrap();
+        assert_eq!(bytes.len() as u64, result.bytes);
+        // The written file is one archive the importer reads, and it maps
+        // back to exactly the exported profile.
+        let contents = mhz::archive::read(&bytes).unwrap();
+        assert_eq!(contents.profiles.len(), 1);
+        // The entry name carries the passed serial, reduced to its letters
+        // and digits as the official format requires (the hyphen goes).
+        assert_eq!(contents.profiles[0].entry_serial, "M4315123456");
+        let converted = mhz::convert(&bytes).unwrap();
+        assert_eq!(converted.len(), 1);
+        assert_eq!(converted[0].profile, profile);
+        let _ = directory;
+    }
+
+    #[test]
+    fn an_mhz_export_without_a_base_serial_uses_the_fallback_serial() {
+        let (_directory, state, _imported) = imported_state();
+        let profile = mappable_profile();
+        let result = state
+            .export_mhz(
+                ExportRequest {
+                    profile,
+                    source_profile_id: None,
+                },
+                None,
+            )
+            .unwrap();
+        let bytes = std::fs::read(&result.path).unwrap();
+        let contents = mhz::archive::read(&bytes).unwrap();
+        assert_eq!(
+            contents.profiles[0].entry_serial,
+            mhz::export::FALLBACK_BASE_SERIAL
+        );
+    }
+
+    #[test]
+    fn an_mhz_export_refuses_a_profile_with_an_unmappable_action() {
+        let (directory, state, _imported) = imported_state();
+        let mut profile = mappable_profile();
+        let tile = profile.keypad.as_mut().unwrap().pages[0].slots[0]
+            .as_mut()
+            .unwrap();
+        let cooltek_sdk_service::KeypadTile::Action { bindings, .. } = tile else {
+            unreachable!("the fixture binds a key")
+        };
+        bindings[0].action = cooltek_sdk_service::Action::Timer {
+            seconds: 5,
+            label: None,
+            sound: None,
+        };
+        let error = state
+            .export_mhz(
+                ExportRequest {
+                    profile,
+                    source_profile_id: None,
+                },
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("cannot be exported as an official .mhz file"),
+            "{error}"
+        );
+        assert!(error.contains("timer"), "{error}");
+        assert!(error.contains("key 1"), "{error}");
+        assert!(!directory.path().join("app/exports").exists());
+    }
+
+    #[test]
+    fn an_mhz_export_of_a_flagged_source_flags_the_exported_content_like_the_json_export() {
+        let (_directory, state, imported) = imported_state();
+        let profile = mappable_profile();
+        assert!(
+            !state
+                .imports
+                .load()
+                .unwrap()
+                .flagged_hashes
+                .contains_key(&import_flags::content_hash(&profile))
+        );
+        let result = state
+            .export_mhz(
+                ExportRequest {
+                    profile: profile.clone(),
+                    source_profile_id: Some(imported.id.clone()),
+                },
+                None,
+            )
+            .unwrap();
+        assert!(result.path.ends_with(".mhz"));
+        assert!(
+            state
+                .imports
+                .load()
+                .unwrap()
+                .flagged_hashes
+                .contains_key(&import_flags::content_hash(&profile))
         );
     }
 

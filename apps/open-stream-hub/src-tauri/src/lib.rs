@@ -111,7 +111,6 @@ impl AppState {
             streamlabs::StreamlabsState::open(app_data.as_deref().map_err(Clone::clone));
         let twitch = twitch::TwitchState::open(app_data.as_deref().map_err(Clone::clone));
         let imports = import_flags::ImportFlags::open(app_data.as_deref().map_err(Clone::clone));
-        let twitch = twitch::TwitchState::open(app_data.as_deref().map_err(Clone::clone));
         Self {
             store: Mutex::new(store),
             app_data,
@@ -1582,7 +1581,7 @@ fn run_service(
     // The Twitch sign-in, only for a session-managed process of a profile
     // that sends Twitch messages, from the current tokens at every spawn.
     request.twitch = (sessions.is_some() && twitch::uses_twitch(&request.profile))
-        .then(|| app.state::<AppState>().twitch.launch())
+        .then(|| app.state::<AppState>().twitch.for_new_session())
         .flatten();
     let request = &request;
     // One forwarder per spawn: nothing of this process reaches the driver

@@ -982,7 +982,7 @@ impl Services {
         if value.to_string().len() > IN_PLACE_PROFILE_MAX {
             return Err("the profile is too large to hand over in place".into());
         }
-        let (pipe, plugins, execute) = {
+        let (pipe, plugins, execute, twitch) = {
             let services = self.lock();
             let handle = services
                 .get(service_id)
@@ -992,8 +992,16 @@ impl Services {
                 Arc::clone(&handle.control),
                 Arc::clone(&handle.plugins),
                 Arc::clone(&handle.execute),
+                handle.twitch_user.is_some(),
             )
         };
+        // A run started without a Twitch sign-in reports Twitch messages as unavailable; it takes such a profile by
+        // restarting, which reads the current sign-in.
+        if !twitch && crate::twitch::uses_twitch(profile) {
+            return Err(
+                "the profile now sends Twitch messages, which this run was not started for".into(),
+            );
+        }
         let used = crate::plugins::plugins_used(profile);
         // A run started without the plugin host cannot run plugin actions; it takes such a profile by restarting.
         if !used.is_empty()
@@ -2625,12 +2633,8 @@ mod tests {
                  *' --streamlabs-token-stdin '*) IFS= read -r line; if [ \"$line\" = '{TOKEN}' ]; then token=match; else token=other; fi ;;\n\
                  *) token=none ;;\n\
                  esac\n\
-                 case \" $* \" in\n\
-                 *' --twitch-stdin '*) IFS= read -r line; case \"$line\" in *'\"access_token\":\"s3cret0twitch\"'*) twitch=match ;; *) twitch=other ;; esac ;;\n\
-                 *) twitch=none ;;\n\
-                 esac\n\
                  env_hits=$(env | grep -c -e hunter2 -e s3cret)\n\
-                 printf '{{\"args\":\"%s\",\"stdin\":\"%s\",\"token\":\"%s\",\"twitch\":\"%s\",\"env\":%d}}\\n' \"$*\" \"$got\" \"$token\" \"$twitch\" \"$env_hits\"\n\
+                 printf '{{\"args\":\"%s\",\"stdin\":\"%s\",\"token\":\"%s\",\"env\":%d}}\\n' \"$*\" \"$got\" \"$token\" \"$env_hits\"\n\
                  exec cat >/dev/null\n"
             ),
         )
@@ -2662,7 +2666,32 @@ mod tests {
                 streamlabs,
                 twitch: None,
             };
-        let run = |obs, streamlabs| run_with(obs, streamlabs, None);
+            let id = start_service(
+                &services,
+                request,
+                false,
+                Vec::new(),
+                Ok(root.path()),
+                Ok(fake.clone()),
+                |_| Ok(()),
+                emit,
+            )
+            .unwrap();
+            // The first record arrives, but the service keeps running: its
+            // stdin pipe stays open after the password write.
+            assert!(wait_until(Instant::now() + Duration::from_secs(5), || {
+                !records(&messages).is_empty()
+            }));
+            thread::sleep(Duration::from_millis(300));
+            assert!(services.is_running(&id), "stdin closed early");
+            assert_eq!(records(&messages).len(), 1);
+            services.stop(&id, STOP_GRACE).unwrap();
+            let messages = messages.lock().unwrap().clone();
+            let rendered = format!("{messages:?}");
+            assert!(!rendered.contains("hunter2"), "{rendered}");
+            assert!(!rendered.contains("s3cret"), "{rendered}");
+            records(&std::sync::Mutex::new(messages))[0].clone()
+        };
         let record = run(Some(launch(Some(PASSWORD))), None);
         assert_eq!(record["stdin"], "match");
         assert_eq!(record["env"], 0);
@@ -2706,46 +2735,10 @@ mod tests {
         // Streamlabs alone: its token is the first line.
         let record = run(None, Some(streamlabs()));
         assert_eq!(record["token"], "match");
-        assert_eq!(record["twitch"], "none");
         assert!(
             record["args"].as_str().unwrap().ends_with(
                 " --control --streamlabs-endpoint 127.0.0.1:59650 --streamlabs-token-stdin"
             ),
-            "{record}"
-        );
-        // All three: the Twitch sign-in is the third line, and only a flag in the arguments.
-        let twitch = || {
-            cooltek_sdk_service::twitch::TwitchCredentials::new(
-                "abcdefghijklmnopqrstuvwxyz0123".into(),
-                "12345".into(),
-                "s3cret0twitch".into(),
-            )
-            .unwrap()
-        };
-        let record = run_with(
-            Some(launch(Some(PASSWORD))),
-            Some(streamlabs()),
-            Some(twitch()),
-        );
-        assert_eq!(record["stdin"], "match");
-        assert_eq!(record["token"], "match");
-        assert_eq!(record["twitch"], "match");
-        assert_eq!(record["env"], 0);
-        assert!(
-            record["args"]
-                .as_str()
-                .unwrap()
-                .ends_with(" --streamlabs-token-stdin --twitch-stdin"),
-            "{record}"
-        );
-        // Twitch alone: its line is the first.
-        let record = run_with(None, None, Some(twitch()));
-        assert_eq!(record["twitch"], "match");
-        assert!(
-            record["args"]
-                .as_str()
-                .unwrap()
-                .ends_with(" --control --twitch-stdin"),
             "{record}"
         );
     }

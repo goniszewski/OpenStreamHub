@@ -3583,7 +3583,7 @@ mod tests {
     #[test]
     fn a_twitch_message_is_one_request_with_the_token_on_the_auth_header_only() {
         use crate::twitch::tests_support::Reply;
-        let (transport, fake) = shared(vec![
+        let (transport, seen) = shared(vec![
             users_ok(),
             Reply::Status(200, r#"{"data":[{"is_sent":true}]}"#.into()),
         ]);
@@ -3599,11 +3599,16 @@ mod tests {
                 message: "Hello \"chat\"".into(),
             })
             .unwrap();
-        let seen = &fake.lock().unwrap().seen;
+        let guard = seen.lock().unwrap();
+        let seen = &guard.seen;
         // GET /users, then POST /helix/chat/messages.
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[1].method, "POST");
-        assert!(seen[1].url.ends_with("/helix/chat/messages"), "{}", seen[1].url);
+        assert!(
+            seen[1].url.ends_with("/helix/chat/messages"),
+            "{}",
+            seen[1].url
+        );
         assert_eq!(seen[1].auth_scheme, Some("Bearer"));
         let body = seen[1].body.clone().unwrap();
         assert!(body.contains("Hello \\\"chat\\\""), "{body}");
@@ -3612,13 +3617,12 @@ mod tests {
         assert!(!format!("{:?}", seen).contains("s3cret0token"));
     }
 
-
     #[test]
     fn a_twitch_step_fails_its_sequence_on_a_rejected_token_and_fires_the_hook() {
         use crate::twitch::tests_support::Reply;
         let rejected = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&rejected);
-        let (transport, fake) = shared(vec![
+        let (transport, seen) = shared(vec![
             users_ok(),
             // The message is answered 401, the refresh succeeds, the retry is 401 again.
             Reply::Status(401, r#"{"message":"Invalid OAuth token"}"#.into()),
@@ -3631,7 +3635,7 @@ mod tests {
         let client = twitch_client(transport).with_rejected_hook(Arc::new(move || {
             flag.store(true, Ordering::SeqCst);
         }));
-        let mut dispatcher = fake(vec![]).0.with_twitch(Some(client));
+        let mut dispatcher = fake(vec![success("")]).0.with_twitch(Some(client));
         let error = dispatcher
             .dispatch(&Action::MultiAction {
                 actions: vec![
@@ -3646,15 +3650,13 @@ mod tests {
             })
             .unwrap_err();
         assert!(
-            error.contains("step 2 of 2 (twitch_chat_message)")
-                && error.contains("HTTP 401"),
+            error.contains("step 2 of 2 (twitch_chat_message)") && error.contains("HTTP 401"),
             "{error}"
         );
         assert!(rejected.load(Ordering::SeqCst));
         // users, message, refresh, retried message: never more.
-        assert_eq!(fake.lock().unwrap().seen.len(), 4);
+        assert_eq!(seen.lock().unwrap().seen.len(), 4);
     }
-
 
     #[test]
     fn streamlabs_actions_and_steps_run_through_the_client() {

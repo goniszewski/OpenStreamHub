@@ -166,7 +166,9 @@ OpenStreamHub has no telemetry, analytics, automatic crash reporting, account or
 
 The optional OBS integration connects only to OBS on the same Mac and is off until enabled. Its password is stored in your macOS Keychain, never in a file; after an app update macOS may ask once whether to allow access (choose Always Allow). Configured actions can open apps or web addresses when executed.
 
-The app does not contact a remote service on its own. **Settings → Updates** has a **Check for updates** button that asks GitHub for the latest release (an anonymous request that sends nothing but the app's name and version); an optional daily check on launch is off by default. The app never downloads or installs anything itself. Building from source downloads dependencies from npm and crates.io. See the [diagnostic bundle guide](docs/masterhub-diagnostic-bundle.md) for what local diagnostics contain.
+The optional Twitch integration is the one built-in feature that talks to a remote service: off until enabled (a dialog first names the two hosts), it sends HTTPS requests to `id.twitch.tv` to sign in and renew the sign-in, and to `api.twitch.tv` with the text of each chat message a key sends, which then appears in your channel's public chat. You register your own Twitch app; no OpenStreamHub server is involved. The tokens are kept in your macOS Keychain. While it is on and signed in, the app also checks the sign-in with Twitch at launch and hourly, as Twitch asks. It is tested only against a mock transport.
+
+Apart from Twitch once you turn it on, the app does not contact a remote service on its own. **Settings → Updates** has a **Check for updates** button that asks GitHub for the latest release (an anonymous request that sends nothing but the app's name and version); an optional daily check on launch is off by default. The app never downloads or installs anything itself. Building from source downloads dependencies from npm and crates.io. See the [diagnostic bundle guide](docs/masterhub-diagnostic-bundle.md) for what local diagnostics contain.
 
 ## Documentation
 

@@ -770,8 +770,8 @@ export const en = {
   'actions.twitch.counter': '{count}/{max} characters',
   'actions.twitch.note': 'Posted in your own channel\'s chat, as the Twitch account signed in under Settings › Twitch. The text leaves this Mac and is public.',
   'actions.twitch.noteMore': 'One line of up to {max} characters, without spaces at the start or end. Twitch can drop a message (slow mode, emote-only mode, a duplicate sent within 30 seconds); the press then fails with Twitch\'s reason. Nothing is retried, so a press that fails part way may still have posted.',
-  'actions.twitch.connects': 'Sends the message to api.twitch.tv while Twitch is turned on and signed in.',
-  'actions.twitch.learnMore': 'The sign-in stays in the app: the message goes to Twitch over HTTPS, the token never appears in a profile or the logs, and the activity log shows only the message length. Without a sign-in the press is logged as unavailable and nothing is sent. Not yet tested against the real Twitch.',
+  'actions.twitch.connects': 'Connects to Twitch over the internet (api.twitch.tv and id.twitch.tv) as the channel you sign in to in Settings, and acts on that channel only.',
+  'actions.twitch.learnMore': 'The requests go to api.twitch.tv and id.twitch.tv only, signed in with your own Twitch application (its Client ID in Settings) and the OAuth tokens kept in your macOS Keychain. Without a working sign-in, the press is logged as unavailable and nothing runs. Refresh asks Twitch for the connection status and the category (game) list, so the category field can offer choices; typing a name always works too.',
 
   // The Twitch panel in Settings: the switch with its first-enable dialog, the Client ID and the sign-in.
   'settings.twitch.title': 'Twitch',
@@ -805,11 +805,8 @@ export const en = {
   'settings.twitch.desktopOnly': 'Twitch needs the desktop app.',
   'settings.twitch.dismiss': 'Dismiss Twitch settings error',
 
-  'actions.twitch.connects': 'Connects to Twitch over the internet (api.twitch.tv and id.twitch.tv) as the channel you sign in to in Settings, and acts on that channel only.',
   'actions.twitch.refresh': 'Refresh from Twitch',
   'actions.twitch.loadFailed': 'Could not reach Twitch; typed names still work.',
-  'actions.twitch.learnMore': 'The requests go to api.twitch.tv and id.twitch.tv only, signed in with your own Twitch application (its Client ID in Settings) and the OAuth tokens kept in your macOS Keychain. Without a working sign-in, the press is logged as unavailable and nothing runs. Refresh asks Twitch for the connection status and the category (game) list, so the category field can offer choices; typing a name always works too.',
-  'actions.twitch.message': 'Chat message',
   'actions.twitch.messageEmpty': 'Enter the chat message to post.',
   'actions.twitch.titleEmpty': 'Enter the new stream title.',
   'actions.twitch.messageNote': 'Posted to your own channel\'s chat (up to {max} characters, one line, no control characters).',

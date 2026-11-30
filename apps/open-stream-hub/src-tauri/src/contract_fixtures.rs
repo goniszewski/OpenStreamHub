@@ -839,18 +839,18 @@ fn streamlabs_settings_payloads_match_the_shared_fixture() {
 
 #[test]
 fn twitch_settings_payloads_match_the_shared_fixture() {
-    use crate::twitch::{TwitchSettings, TwitchState};
+    use crate::twitch::{TwitchSettingsInput, TwitchState};
     let directory = tempfile::tempdir().unwrap();
     let state = TwitchState::open(Ok(directory.path()));
     let default = state.get().unwrap();
     let settings_args =
         json!({ "settings": { "enabled": true, "client_id": "abcdefghijklmnopqrstuvwxyz0123" } });
-    let input: TwitchSettings =
+    let input: TwitchSettingsInput =
         serde_json::from_value(settings_args["settings"].clone()).unwrap();
     let saved = state.set(input).unwrap();
     // The settings argument carries no token field: one is refused.
     assert!(
-        serde_json::from_value::<TwitchSettings>(
+        serde_json::from_value::<TwitchSettingsInput>(
             json!({"enabled":true,"client_id":"x","access_token":"t"})
         )
         .is_err()
@@ -861,13 +861,28 @@ fn twitch_settings_payloads_match_the_shared_fixture() {
             "twitch_settings_default": default,
             "set_twitch_settings_args": settings_args,
             "set_twitch_settings_result": saved,
-            "twitch_sign_in_start_example": {
-                "user_code": "ABCD-1234",
-                "verification_uri": "https://www.twitch.tv/activate",
-                "expires_in": 1799,
-                "interval": 5,
+            "twitch_waiting_example": {
+                "enabled": true,
+                "client_id": "abcdefghijklmnopqrstuvwxyz0123",
+                "signed_in": false,
+                "memory_only": false,
+                "sign_in": crate::twitch::SignInView {
+                    state: "waiting",
+                    user_code: Some("ABCD1234".into()),
+                    verification_uri: Some("https://www.twitch.tv/activate?public=true&device-code=ABCD1234".into()),
+                    expires_in_secs: Some(1799),
+                    error: None,
+                },
             },
-            "twitch_sign_in_poll_example": { "status": "pending", "expires_in": null },
+            "twitch_signed_in_example": crate::twitch::TwitchView {
+                enabled: true,
+                client_id: "abcdefghijklmnopqrstuvwxyz0123".into(),
+                login: Some("streamer".into()),
+                signed_in: true,
+                memory_only: false,
+                sign_in: crate::twitch::SignInView { state: "idle", ..Default::default() },
+                notice: None,
+            },
         }),
     );
 }

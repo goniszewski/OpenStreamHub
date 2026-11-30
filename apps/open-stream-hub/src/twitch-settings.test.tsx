@@ -29,7 +29,7 @@ describe('Twitch settings contract', () => {
     expect(isTwitchSignInPollView({ status: 'done', expires_in: null })).toBe(true);
     expect(isTwitchSignInPollView({ status: 'waiting', expires_in: null })).toBe(false);
     expect(Object.keys(twitchConnectionLabels).sort()).toEqual(['client_id_needed', 'connected', 'different_client', 'failed', 'off', 'sign_in_needed', 'token_refused']);
-    expect(Object.keys(twitchSignInStatusLabels).sort()).toEqual(['cancelled', 'denied', 'done', 'expired', 'pending', 'slow_down']);
+    expect(Object.keys(twitchSignInStatusLabels).sort()).toEqual(['denied', 'done', 'expired', 'pending', 'slow_down']);
   });
 });
 
@@ -148,7 +148,7 @@ describe('TwitchSettingsPanel markup', () => {
   it('says when a sign-in is held, shows the device code flow once started, and never shows tokens', () => {
     const markup = renderToStaticMarkup(<TwitchSettingsPanel store={storeWith({ settings: { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: true } })} />);
     expect(markup).toContain('Signed in: the OAuth tokens are set');
-    expect(markup).toMatch(/<button type="button" class="button compact">Sign out<\/button>/);
+    expect(markup).toMatch(/<button type="button" class="button compact">Forget sign-in<\/button>/);
     expect(markup).toContain('>Test connection</button>');
     const signing = renderToStaticMarkup(<TwitchSettingsPanel store={storeWith({
       settings: { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: false },

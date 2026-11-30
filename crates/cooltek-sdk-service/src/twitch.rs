@@ -902,16 +902,16 @@ impl TwitchClient {
 /// Why a token refresh failed.
 #[derive(Debug)]
 pub enum RefreshError {
-    /// 400 or 401 with the status: the refresh token is no longer valid; sign in again.
-    Rejected(u16),
+    /// 400 or 401: the refresh token is no longer valid; sign in again.
+    Rejected,
     /// Anything else: the old pair is kept for a later try.
     Failed(String),
 }
 
 fn refresh_error_string(error: RefreshError) -> String {
     match error {
-        RefreshError::Rejected(status) => {
-            format!("the token refresh was refused with HTTP {status}; sign in again")
+        RefreshError::Rejected => {
+            "the token refresh was refused (HTTP 400/401); sign in again".into()
         }
         RefreshError::Failed(message) => message,
     }
@@ -1060,10 +1060,9 @@ impl Session<'_> {
         body: Option<&str>,
         content_type: Option<&'static str>,
     ) -> Result<HttpResponse, String> {
-        let tokens = self
-            .client
-            .tokens()
-            .ok_or("Twitch is not signed in; no request was sent")?;
+        let tokens = self.client.tokens().ok_or_else(|| {
+            RefreshError::Failed("Twitch is not signed in; no request was sent".into())
+        })?;
         self.raw(HttpRequest {
             method,
             url: url.to_owned(),
@@ -1145,7 +1144,7 @@ impl Session<'_> {
             })
             .map_err(RefreshError::Failed)?;
         if response.status == 401 || response.status == 400 {
-            return Err(RefreshError::Rejected(response.status));
+            return Err(RefreshError::Rejected);
         }
         let body = self
             .client

@@ -1708,14 +1708,6 @@
     },
     {
       "type": "twitch_chat_message",
-      "message": " padded"
-    },
-    {
-      "type": "twitch_chat_message",
-      "message": "padded "
-    },
-    {
-      "type": "twitch_chat_message",
       "message": "line\nbreak"
     },
     {

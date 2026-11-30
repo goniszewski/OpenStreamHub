@@ -54,8 +54,6 @@ Five of the toggles (emote, followers, slow, subscriber, shield) read the state 
 - **Own channel only.** The official app uses the user's own id as both broadcaster and moderator. Acting on another channel as a moderator is out of scope.
 - **Network posture.** This is the first integration that sends data off the machine (a chat message or a stream title is user text). It should be opt-in per profile, off by default, and say in the first-enable dialog which host it talks to (`id.twitch.tv`, `api.twitch.tv`).
 
-**Implemented so far:** sign-in (device code grant with the user's own public-client Client ID) and the chat message action, see [Twitch chat message](../masterhub-actions.md#twitch-chat-message-twitch_chat_message). Tested against a mock transport only.
-
 ## Not verified
 
 - Nothing here was run: no account, no token, no Helix call. All request shapes are read from the source.

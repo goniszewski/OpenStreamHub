@@ -186,7 +186,7 @@ impl TileIcon {
             | Action::RunProgram { .. }
             | Action::Plugin { .. } => Self::Application,
             // A chat message is text the user wrote, sent elsewhere.
-            Action::Text { .. } => Self::Text,
+            Action::Text { .. } | Action::TwitchChatMessage { .. } => Self::Text,
             Action::MultiAction { .. }
             | Action::Conditional { .. }
             | Action::SetVariable { .. }
@@ -223,7 +223,6 @@ impl TileIcon {
             | Action::StreamlabsAudio { .. }
             // Twitch drives the same kind of streaming service: the same
             // picture as every OBS and Streamlabs action, with no live state.
-            | Action::TwitchChatMessage { .. }
             | Action::TwitchClearChat
             | Action::TwitchEmoteMode { .. }
             | Action::TwitchFollowersMode { .. }

@@ -888,6 +888,7 @@ impl Dispatcher {
         let (has_obs, has_streamlabs, has_twitch) =
             (obs.is_some(), streamlabs.is_some(), twitch.is_some());
         let has_plugins = plugins.is_some();
+        let has_twitch = twitch.is_some();
         let macos = |abort: Arc<AtomicBool>| {
             let obs = obs.map(|obs| obs.with_cancellation(Arc::clone(&abort)));
             let streamlabs =

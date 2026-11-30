@@ -240,6 +240,25 @@ describe('profileCapabilities', () => {
   });
 });
 
+describe('twitch capabilities', () => {
+  it('lists every distinct message in full and rates the profile elevated', () => {
+    const capabilities = profileCapabilities(flat(
+      { type: 'twitch_chat_message', message: 'Be right back!' },
+      { type: 'twitch_chat_message', message: 'Be right back!' },
+      { type: 'multi_action', actions: [{ type: 'toggle_mute' }, { type: 'twitch_chat_message', message: 'Muted\u200b for a sec' }] },
+    ));
+    expect(capabilities.risk).toBe('elevated');
+    expect(capabilities.twitchMessages).toEqual(['Be right back!', 'Muted\u200b for a sec']);
+    const line = capabilityLines(capabilities).find(text => text.startsWith('Sends Twitch chat messages'))!;
+    expect(line).toContain('leaves this Mac and is public');
+    expect(line).toContain('“Be right back!”');
+    // Invisible characters are made visible.
+    expect(line).not.toContain('\u200b');
+    expect(stepLabel({ type: 'twitch_chat_message', message: 'hi' })).toBe('Send the Twitch chat message “hi” to your own channel');
+    expect(profileCapabilities(flat({ type: 'toggle_mute' })).twitchMessages).toEqual([]);
+  });
+});
+
 describe('capability copy', () => {
   it('describes capabilities in plain language', () => {
     const lines = capabilityLines(profileCapabilities(flat(

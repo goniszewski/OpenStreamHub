@@ -299,9 +299,7 @@ impl TwitchState {
         };
         // The tokens belong to the old application: saving another client id
         // or turning Twitch off forgets them and the signed-in user.
-        if (!previous.client_id.is_empty() && previous.client_id != settings.client_id)
-            || (previous.enabled && !settings.enabled)
-        {
+        if previous.client_id != settings.client_id || (previous.enabled && !settings.enabled) {
             self.set_tokens(None)?;
             let mut cleared = settings.clone();
             cleared.user_id = None;
@@ -626,7 +624,7 @@ impl TwitchState {
                 }
                 Ok(())
             }
-            Err(RefreshError::Rejected(_)) => {
+            Err(RefreshError::Rejected) => {
                 let _ = self.sign_out();
                 Err("the Twitch sign-in expired; sign in again".to_string())
             }
@@ -847,8 +845,6 @@ mod tests {
         TwitchSettings {
             enabled: true,
             client_id: CLIENT_ID.into(),
-            user_id: None,
-            login: None,
         }
     }
 
@@ -857,7 +853,6 @@ mod tests {
             client_id: TwitchClientId::new(CLIENT_ID.into()).unwrap(),
             access: TwitchToken::new(ACCESS.into()).unwrap(),
             refresh: TwitchToken::new(REFRESH.into()).unwrap(),
-            user_id: String::new(),
         }
     }
 
@@ -903,9 +898,7 @@ mod tests {
             TwitchSettings::default(),
             TwitchSettings {
                 enabled: false,
-                client_id: String::new(),
-                user_id: None,
-                login: None,
+                client_id: String::new()
             }
         );
         let parsed: TwitchSettings =
@@ -1036,8 +1029,6 @@ mod tests {
             .set(TwitchSettings {
                 enabled: false,
                 client_id: "abc def".into(),
-                user_id: None,
-                login: None,
             })
             .unwrap_err();
         assert!(error.contains("Twitch client id"), "{error}");
@@ -1108,8 +1099,6 @@ mod tests {
             .set(TwitchSettings {
                 enabled: true,
                 client_id: String::new(),
-                user_id: None,
-                login: None,
             })
             .unwrap();
         assert_eq!(state.probe().unwrap().state, "client_id_needed");
@@ -1137,8 +1126,6 @@ mod tests {
             .set(TwitchSettings {
                 enabled: true,
                 client_id: String::new(),
-                user_id: None,
-                login: None,
             })
             .unwrap();
         assert!(state.sign_in_start().unwrap_err().contains("client id"));

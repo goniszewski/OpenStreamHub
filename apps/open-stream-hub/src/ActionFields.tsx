@@ -34,7 +34,7 @@ import {
   streamlabsVisibilityOpLabels, switchObsOperation, switchStreamlabsOperation, systemLabels, terminalAppLabels, terminalCommandIssue, terminalDirectoryIssue, maxTerminalCommandBytes, maxRunProgramArgs, programArgIssue, programArgsIssue, programDashHint, programPathIssue, programVariableIssue, textIssue, timerLabelIssue, timerSeconds,
   timerSoundLabels, urlIssue, defaultStreamlabsAudioOp,
   maxTwitchCategoryBytes, maxTwitchFollowerMinutes, maxTwitchMarkerChars, maxTwitchMessageChars, maxTwitchSlowSeconds, maxTwitchTitleChars, minTwitchSlowSeconds, twitchAdLengths,
-  twitchCategoryIssue, twitchMarkerIssue, twitchModeOpLabels, twitchOperationLabels, twitchTextIssue, switchTwitchOperation,
+  twitchCategoryIssue, twitchMarkerIssue, twitchMessageIssue, twitchModeOpLabels, twitchOperationLabels, twitchTextIssue, switchTwitchOperation,
 } from './action-model';
 import type { TwitchCatalogView } from './twitch-catalog';
 import { twitchConnectionLabels } from './twitch-settings';
@@ -825,43 +825,6 @@ export function StreamlabsConnection({ onSetUp, catalog }: { onSetUp?: () => voi
   </div>;
 }
 
-// The one Twitch connection note, shown once per editor like ObsConnection: where the message goes and a link to
-// Settings › Twitch. There is nothing to list, so no Refresh.
-export function TwitchConnection({ onSetUp }: { onSetUp?: () => void }) {
-  const t = useT();
-  return <div className="obs-connection" role="note">
-    <p className="fine-print">{t('actions.twitch.connects')} {onSetUp && <button type="button" className="obs-setup" onClick={onSetUp}>{t('actions.setUp')}</button>}</p>
-    <details className="learn-more"><summary>{t('actions.learnMore')}</summary><p className="fine-print">{t('actions.twitch.learnMore')}</p></details>
-  </div>;
-}
-
-// The Twitch chat message editor: one line, checked inline with the service's rules (twitch_chat_message in
-// profile.rs), with a live character count out of 500 and the note that it goes to your own channel's public chat.
-// The connection note shows here for a top-level action, and once for a multi-action or if / else with a Twitch step.
-export function TwitchFields({ action, prefix, onChange, onSetUp }: {
-  action: Extract<StepAction, { type: 'twitch_chat_message' }>; prefix: string; onChange(action: StepAction, field?: string): void; onSetUp?: () => void;
-}) {
-  const t = useT();
-  const id = (name: string) => `${prefix}${name}`;
-  const issue = twitchMessageIssue(action.message);
-  const count = twitchMessageChars(action.message);
-  return <div className="action-fields">
-    <label htmlFor={id('twitch-message')}>{t('actions.twitch.message')}</label>
-    <input id={id('twitch-message')} type="text" spellCheck value={action.message} aria-invalid={!!issue}
-      aria-describedby={[issue ? id('twitch-message-error') : '', id('twitch-message-count'), id('twitch-message-note')].filter(Boolean).join(' ')}
-      onChange={event => onChange({ type: 'twitch_chat_message', message: event.target.value }, 'twitch-message')} />
-    <p id={id('twitch-message-count')} className={`fine-print${count > maxTwitchMessageChars ? ' field-error' : ''}`} aria-live="polite">{t('actions.twitch.counter', { count, max: maxTwitchMessageChars })}</p>
-    {issue && <p id={id('twitch-message-error')} className="field-error" role="alert">{issue}</p>}
-    <p id={id('twitch-message-note')} className="fine-print">{t('actions.twitch.note')}</p>
-    <details className="learn-more"><summary>{t('actions.learnMore')}</summary><p className="fine-print">{t('actions.twitch.noteMore', { max: maxTwitchMessageChars })}</p></details>
-    {prefix === '' && <TwitchConnection onSetUp={onSetUp} />}
-  </div>;
-}
-
-// The one Streamlabs editor for the seven streamlabs_* actions, shaped like ObsFields: an
-// Operation select (keeping the scene and source names both operations share) and the chosen
-// operation's fields. The name fields are comboboxes while catalog holds Streamlabs' matching list
-// and plain inputs otherwise, as in ObsFields. The status shows once per editor: here for a
 // top-level action, and once for a multi-action or if / else with Streamlabs steps.
 export function StreamlabsFields({ action, prefix, onChange, onSetUp, catalog }: {
   action: StreamlabsStepAction; prefix: string; onChange(action: StepAction, field?: string): void; onSetUp?: () => void; catalog?: StreamlabsCatalogView;
@@ -956,6 +919,9 @@ export function StreamlabsFields({ action, prefix, onChange, onSetUp, catalog }:
 
 // The one Twitch connection status, shown once per editor like ObsConnection and StreamlabsConnection. The Refresh
 // press asks Twitch again (the connection status and the category list behind the category field).
+
+// The one Twitch connection status, shown once per editor like ObsConnection and StreamlabsConnection. The Refresh
+// press asks Twitch again (the connection status and the category list behind the category field).
 export function TwitchConnection({ onSetUp, twitch }: { onSetUp?: () => void; twitch?: TwitchCatalogView }) {
   const t = useT();
   return <div className="obs-connection" role="note">
@@ -991,7 +957,7 @@ export function TwitchFields({ action, prefix, onChange, onSetUp, twitch }: {
   let fields: ReactNode;
   switch (action.type) {
     case 'twitch_chat_message': {
-      const issue = twitchTextIssue(action.message, maxTwitchMessageChars, t('actions.twitch.messageEmpty'));
+      const issue = twitchMessageIssue(action.message, t('actions.twitch.messageEmpty'));
       fields = <>
         <label htmlFor={id('twitch-message')}>{t('actions.twitch.message')}</label>
         <textarea id={id('twitch-message')} rows={3} value={action.message} aria-invalid={!!issue} aria-describedby={issue ? id('twitch-message-error') : undefined}

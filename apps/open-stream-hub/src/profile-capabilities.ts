@@ -471,7 +471,7 @@ export function profileCapabilities(profile: Profile): ProfileCapabilities {
   for (const action of profileActions(profile)) visit(action, 0);
 
   const snippets = [...texts.values()];
-  const elevated = snippets.length > 0 || twitchMessages.size > 0 || origins.size > 0 || screenshot || obsReloads.size > 0 || liveOutput || macros.size > 0 || (counts.multi_action ?? 0) > 0 || (counts.conditional ?? 0) > 0;
+  const elevated = snippets.length > 0 || origins.size > 0 || screenshot || obsReloads.size > 0 || liveOutput || macros.size > 0 || (counts.multi_action ?? 0) > 0 || (counts.conditional ?? 0) > 0;
   return {
     counts, texts: snippets,
     textPressesEnter: snippets.some(snippet => snippet.pressEnter), textHasNewline: snippets.some(snippet => snippet.hasNewline),
@@ -617,7 +617,6 @@ export function capabilityLines(capabilities: ProfileCapabilities): string[] {
   if (capabilities.obsOutputs.length) lines.push(`Controls OBS outputs through the OBS WebSocket on this Mac (when OBS is turned on in Settings): ${capabilities.obsOutputs.join(', ')}.`);
   if (capabilities.obsItems.length) lines.push(`Changes OBS filters or source visibility through the OBS WebSocket on this Mac (when OBS is turned on in Settings): ${capabilities.obsItems.join('; ')}.`);
   if (capabilities.obsReloads.length) lines.push(`Switches the OBS scene collection or profile through the OBS WebSocket on this Mac (when OBS is turned on in Settings); OBS reloads and this can interrupt a live stream or recording: ${capabilities.obsReloads.join('; ')}.`);
-  if (capabilities.twitchMessages.length) lines.push(`Sends Twitch chat messages to your own channel from your Twitch account (when Twitch is turned on and signed in in Settings). The text leaves this Mac and is public: ${capabilities.twitchMessages.map(message => `“${snippetPreview(message).text}”`).join(', ')}.`);
   if (capabilities.streamlabs.length) lines.push(`Controls Streamlabs Desktop through its Remote Control API on this Mac (when Streamlabs is turned on in Settings): ${capabilities.streamlabs.join('; ')}.`);
   if (capabilities.twitch.length) lines.push(`Sends requests to Twitch over the internet (api.twitch.tv and id.twitch.tv), for the channel you sign in to in Settings: ${capabilities.twitch.join('; ')}.`);
   if (sum(counts, ['volume', 'set_volume', 'toggle_mute', 'volume_from_position'])) lines.push('Changes the output volume or mute.');

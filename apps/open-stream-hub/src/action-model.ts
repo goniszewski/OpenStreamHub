@@ -493,13 +493,12 @@ export function obsMissingWarning(value: string, list: ObsNameList | null, what:
   return `${service} does not list this ${what} right now. Refresh the ${service} lists, or check the exact spelling.`;
 }
 
-// Mirrors validate_twitch_message in profile.rs: 1-500 characters counted as code points (as Twitch counts), at most
-// 2000 bytes, no leading or trailing whitespace, no control characters at all and none of the invisible ones.
-export const maxTwitchMessageChars = 500;
+// Mirrors the twitch_chat_message checks in profile.rs: 1-500 characters counted as code points (as Twitch counts),
+// at most 2000 bytes, no leading or trailing whitespace, no control characters at all and none of the invisible ones.
 export const maxTwitchMessageBytes = 2000;
 export const twitchMessageChars = (message: string) => Array.from(message).length;
-export function twitchMessageIssue(message: string): string | null {
-  if (!message.trim()) return 'Enter the message to send.';
+export function twitchMessageIssue(message: string, empty = 'Enter the message to send.'): string | null {
+  if (!message.trim()) return empty;
   if (twitchMessageChars(message) > maxTwitchMessageChars) return `Use at most ${maxTwitchMessageChars} characters.`;
   if (utf8.encode(message).length > maxTwitchMessageBytes) return `Use at most ${maxTwitchMessageBytes} bytes.`;
   if (message.trim() !== message) return 'Remove spaces at the start or end.';

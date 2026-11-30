@@ -180,8 +180,9 @@ impl SettingsFile {
 }
 
 /// Pushes a renewed access token to the running services of one signed-in
-/// user (`services.push_twitch_token`). Set once at start-up.
-pub type Pusher = Box<dyn Fn(&str, &TwitchToken) + Send + Sync>;
+/// user under one OAuth client (`services.push_twitch_token`). Set once at
+/// start-up. Arguments: user id, client id, new access token.
+pub type Pusher = Box<dyn Fn(&str, &str, &TwitchToken) + Send + Sync>;
 
 /// Settings storage and the held tokens; the lock serializes read-modify-write.
 /// Refresh tokens are single-use and several services run at once, so this
@@ -298,21 +299,17 @@ impl TwitchState {
             previous
         };
         // The tokens belong to the old application: saving another client id
-        // or turning Twitch off forgets them and the signed-in user.
+        // or turning Twitch off forgets them and the signed-in user. Under
+        // `refresh_lock`, so a refresh in flight cannot write the old pair
+        // back afterwards.
         if (!previous.client_id.is_empty() && previous.client_id != settings.client_id)
             || (previous.enabled && !settings.enabled)
         {
-            self.set_tokens(None)?;
-            let mut cleared = settings.clone();
-            cleared.user_id = None;
-            cleared.login = None;
-            let _guard = self
-                .lock
+            let _refresh = self
+                .refresh_lock
                 .lock()
-                .map_err(|_| "Twitch settings lock is unavailable".to_string())?;
-            if file.load()?.user_id.is_some() || file.load()?.login.is_some() {
-                file.save(&cleared)?;
-            }
+                .map_err(|_| "Twitch refresh lock is unavailable".to_string())?;
+            self.forget_locked()?;
         }
         Ok(TwitchSettingsView {
             settings,
@@ -542,12 +539,11 @@ impl TwitchState {
         }
     }
 
-    /// Signs out: revokes the token at Twitch (best effort), forgets it
-    /// everywhere and clears the signed-in user. The switch and client id stay.
-    pub fn sign_out(&self) -> Result<TwitchSettingsView, String> {
-        if let Ok(client) = self.client(true) {
-            client.revoke();
-        }
+    /// Forgets the sign-in everywhere: the held tokens, the device code of a
+    /// sign-in in progress, the refresh timestamps and the stored user.
+    /// Callers must hold `refresh_lock`, so a refresh in flight cannot write
+    /// the old pair back after this returns.
+    fn forget_locked(&self) -> Result<TwitchSettingsView, String> {
         *self
             .device_code
             .lock()
@@ -581,6 +577,21 @@ impl TwitchState {
             settings,
             tokens_set: false,
         })
+    }
+
+    /// Signs out: revokes the token at Twitch (best effort), then forgets it
+    /// everywhere and clears the signed-in user. The switch and client id
+    /// stay. Under `refresh_lock`, so a refresh in flight cannot resurrect
+    /// the forgotten pair.
+    pub fn sign_out(&self) -> Result<TwitchSettingsView, String> {
+        let _refresh = self
+            .refresh_lock
+            .lock()
+            .map_err(|_| "Twitch refresh lock is unavailable".to_string())?;
+        if let Ok(client) = self.client(true) {
+            client.revoke();
+        }
+        self.forget_locked()
     }
 
     /// Renews the pair: the only refresher (refresh tokens are single-use),
@@ -622,12 +633,13 @@ impl TwitchState {
                 if let Some(user_id) = settings.user_id.clone()
                     && let Some(push) = self.pusher.get()
                 {
-                    push(&user_id, &access);
+                    push(&user_id, &settings.client_id, &access);
                 }
                 Ok(())
             }
             Err(RefreshError::Rejected(_)) => {
-                let _ = self.sign_out();
+                // refresh_lock is already held: forget without re-locking.
+                let _ = self.forget_locked();
                 Err("the Twitch sign-in expired; sign in again".to_string())
             }
             Err(RefreshError::Failed(error)) => Err(error),

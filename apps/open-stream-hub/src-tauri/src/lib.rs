@@ -2581,11 +2581,11 @@ pub fn run() {
             let state = app.state::<AppState>();
             // A renewed Twitch token reaches the running services of that user in place.
             let pusher = app.handle().clone();
-            state.twitch.set_pusher(Box::new(move |user_id, token| {
+            state.twitch.set_pusher(Box::new(move |user_id, client_id, token| {
                 pusher
                     .state::<AppState>()
                     .services
-                    .push_twitch_token(user_id, token);
+                    .push_twitch_token(user_id, client_id, token);
             }));
             state.twitch.start_maintainer();
             // Plugin processes, started for the module runs that execute a profile using them.

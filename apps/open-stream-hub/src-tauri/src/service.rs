@@ -569,9 +569,10 @@ struct ServiceHandle {
     emit: Emit,
     join: Option<JoinHandle<()>>,
     control: Arc<ControlPipe>,
-    /// The Twitch user this run was started signed in as, so a renewed token
-    /// reaches only runs of that user.
+    /// The Twitch user and OAuth client this run was started with, so a
+    /// renewed token reaches only runs of that user under that client id.
     twitch_user: Option<String>,
+    twitch_client_id: Option<String>,
 }
 
 /// This app's end of a running service's control channel: its stdin pipe, which stays open until the child is
@@ -1021,18 +1022,24 @@ impl Services {
     }
 
     /// Hands a renewed Twitch access token to every running service started
-    /// signed in as `user_id`, over its control channel (`twitch_token`). A run
+    /// signed in as `user_id` under the OAuth client `client_id`, over its
+    /// control channel (`twitch_token`). A run
     /// that does not take it keeps its old token, and its next press fails with
     /// the sign-in error. The token is never logged or emitted.
     pub fn push_twitch_token(
         &self,
         user_id: &str,
+        client_id: &str,
         token: &cooltek_sdk_service::twitch::TwitchToken,
     ) -> usize {
         let pipes: Vec<Arc<ControlPipe>> = self
             .lock()
             .values()
-            .filter(|handle| !handle.finished() && handle.twitch_user.as_deref() == Some(user_id))
+            .filter(|handle| {
+                !handle.finished()
+                    && handle.twitch_user.as_deref() == Some(user_id)
+                    && handle.twitch_client_id.as_deref() == Some(client_id)
+            })
             .map(|handle| Arc::clone(&handle.control))
             .collect();
         pipes
@@ -1216,6 +1223,7 @@ impl Services {
                 join: Some(join),
                 control,
                 twitch_user: None,
+                twitch_client_id: None,
             },
         );
         Ok(service_id)
@@ -1625,6 +1633,7 @@ pub fn start_service(
         && let Some(handle) = services.lock().get_mut(&started)
     {
         handle.twitch_user = Some(twitch.user_id.clone());
+        handle.twitch_client_id = Some(twitch.client_id.to_string());
     }
     Ok(started)
 }

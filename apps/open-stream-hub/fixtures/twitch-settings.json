@@ -1,0 +1,48 @@
+{
+  "set_twitch_settings_args": {
+    "settings": {
+      "client_id": "abcdefghijklmnopqrstuvwxyz0123",
+      "enabled": true
+    }
+  },
+  "set_twitch_settings_result": {
+    "client_id": "abcdefghijklmnopqrstuvwxyz0123",
+    "enabled": true,
+    "memory_only": false,
+    "sign_in": {
+      "state": "idle"
+    },
+    "signed_in": false
+  },
+  "twitch_settings_default": {
+    "client_id": "",
+    "enabled": false,
+    "memory_only": false,
+    "sign_in": {
+      "state": "idle"
+    },
+    "signed_in": false
+  },
+  "twitch_signed_in_example": {
+    "client_id": "abcdefghijklmnopqrstuvwxyz0123",
+    "enabled": true,
+    "login": "streamer",
+    "memory_only": false,
+    "sign_in": {
+      "state": "idle"
+    },
+    "signed_in": true
+  },
+  "twitch_waiting_example": {
+    "client_id": "abcdefghijklmnopqrstuvwxyz0123",
+    "enabled": true,
+    "memory_only": false,
+    "sign_in": {
+      "expires_in_secs": 1799,
+      "state": "waiting",
+      "user_code": "ABCD1234",
+      "verification_uri": "https://www.twitch.tv/activate?public=true&device-code=ABCD1234"
+    },
+    "signed_in": false
+  }
+}

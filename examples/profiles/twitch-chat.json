@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "Twitch chat",
+  "bindings": [
+    {"module":"m003k","control":0,"gesture":"pressed","action":{"type":"twitch_chat_message","message":"Be right back!"}},
+    {"module":"m003k","control":2,"gesture":"pressed","action":{"type":"multi_action","actions":[{"type":"obs_scene","scene":"Starting soon"},{"type":"twitch_chat_message","message":"Starting in five minutes"}]}}
+  ]
+}

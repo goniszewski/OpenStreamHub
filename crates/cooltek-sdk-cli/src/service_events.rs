@@ -691,6 +691,11 @@ pub fn loggable(action: &Action) -> Value {
             "source_chars":source.chars().count(),
             "op":op,
         }),
+        // A chat message is user text: only its length is logged.
+        Action::TwitchChatMessage { message } => json!({
+            "type":"twitch_chat_message",
+            "message_chars":message.chars().count(),
+        }),
         other => json!(other),
     }
 }
@@ -1637,6 +1642,50 @@ mod tests {
             );
             assert_eq!(summary.unavailable_action_count, 1);
         }
+    }
+
+    #[test]
+    fn twitch_messages_without_a_sign_in_are_unavailable_and_log_only_their_length() {
+        struct NoTwitch;
+        impl ActionDispatcher for NoTwitch {
+            fn dispatch(&mut self, action: &Action) -> Result<(), String> {
+                panic!("{} reached the dispatcher", action.type_name())
+            }
+            fn unavailable(&self, action: &Action) -> Option<&'static str> {
+                action
+                    .uses_twitch()
+                    .then_some(cooltek_sdk_service::twitch::TWITCH_UNAVAILABLE)
+            }
+        }
+        let action = Action::TwitchChatMessage {
+            message: "private plans 🎥".into(),
+        };
+        let logged = json!({"type":"twitch_chat_message","message_chars":15});
+        assert_eq!(loggable(&action), logged);
+        let mut output = Vec::new();
+        let mut summary = LiveSummary::default();
+        process_work(
+            action_work(action),
+            &mut NoTwitch,
+            &mut output,
+            &AtomicBool::new(false),
+            true,
+            true,
+            true,
+            &mut TimerTable::default(),
+            0,
+            &mut summary,
+        )
+        .unwrap();
+        assert!(!String::from_utf8_lossy(&output).contains("private"));
+        let records = records(&output);
+        assert_eq!(records[2]["type"], "action_unavailable", "{records:?}");
+        assert_eq!(records[2]["action"], logged);
+        assert_eq!(
+            records[2]["reason"],
+            cooltek_sdk_service::twitch::TWITCH_UNAVAILABLE
+        );
+        assert_eq!(summary.unavailable_action_count, 1);
     }
 
     #[test]

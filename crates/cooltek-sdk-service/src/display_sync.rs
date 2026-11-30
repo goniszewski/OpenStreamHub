@@ -185,6 +185,7 @@ impl TileIcon {
             | Action::TerminalCommand { .. }
             | Action::RunProgram { .. }
             | Action::Plugin { .. } => Self::Application,
+            // A chat message is text the user wrote, sent elsewhere.
             Action::Text { .. } => Self::Text,
             Action::MultiAction { .. }
             | Action::Conditional { .. }

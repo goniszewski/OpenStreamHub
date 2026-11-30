@@ -314,6 +314,32 @@ describe('obs fields', () => {
   });
 });
 
+describe('twitch fields', () => {
+  it('edits the message with a counter, inline checks and one connection note', () => {
+    const markup = render({ type: 'twitch_chat_message', message: 'Be right back!' });
+    expectAccessible(markup);
+    expect(markup).toContain('<label for="twitch-message">Chat message</label>');
+    expect(markup).toContain('value="Be right back!"');
+    expect(markup).toContain('14/500 characters');
+    expect(markup).toContain('your own channel');
+    expect(markup).not.toContain('role="alert"');
+    expect(markup.match(/api\.twitch\.tv/g)).toHaveLength(1);
+    expect(markup.match(/Set up in Settings/g)).toHaveLength(1);
+    for (const [message, problem] of [[' padded', 'start or end'], ['two\nlines', 'one line'], ['', 'Enter the message'], ['x'.repeat(501), '500 characters']] as const) {
+      const invalid = render({ type: 'twitch_chat_message', message });
+      expect(invalid).toContain('aria-invalid="true"');
+      expect(invalid).toContain(problem);
+    }
+  });
+  it('shows the note once for a sequence with Twitch steps', () => {
+    const markup = render({ type: 'multi_action', actions: [{ type: 'twitch_chat_message', message: 'one' }, { type: 'twitch_chat_message', message: 'two' }] });
+    expectAccessible(markup);
+    expect(markup).toContain('for="step-1-twitch-message"');
+    expect(markup).toContain('for="step-2-twitch-message"');
+    expect(markup.match(/api\.twitch\.tv/g)).toHaveLength(1);
+  });
+});
+
 describe('streamlabs fields', () => {
   it('edits every operation from one editor with an Operation select, plain name fields and one status', () => {
     const markup = render({ type: 'streamlabs_scene', scene: 'Live' });

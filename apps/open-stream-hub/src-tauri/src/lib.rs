@@ -74,8 +74,8 @@ struct AppState {
     obs: obs::ObsState,
     /// The Streamlabs endpoint setting and the held API token.
     streamlabs: streamlabs::StreamlabsState,
-    /// The Twitch client id setting and the held OAuth tokens.
-    twitch: twitch::TwitchState,
+    /// The Twitch setting, the held tokens and the sign-in; the only refresher.
+    twitch: std::sync::Arc<twitch::TwitchState>,
     /// Import records and the dry-run-only flag of imported profiles.
     imports: import_flags::ImportFlags,
     /// Serializes artwork jobs (a single-permit async lock), so concurrent
@@ -111,6 +111,7 @@ impl AppState {
             streamlabs::StreamlabsState::open(app_data.as_deref().map_err(Clone::clone));
         let twitch = twitch::TwitchState::open(app_data.as_deref().map_err(Clone::clone));
         let imports = import_flags::ImportFlags::open(app_data.as_deref().map_err(Clone::clone));
+        let twitch = twitch::TwitchState::open(app_data.as_deref().map_err(Clone::clone));
         Self {
             store: Mutex::new(store),
             app_data,
@@ -1571,19 +1572,31 @@ fn run_service(
     // flat keypad profile is written as one page so its keys can be drawn;
     // the session keeps its own profile.
     let display = display::spawn_display(sessions.is_some(), request);
-    let request = &match display.profile {
+    let mut request = match display.profile {
         Some(profile) => service::StartRequest {
             profile,
             ..request.clone()
         },
         None => request.clone(),
     };
+    // The Twitch sign-in, only for a session-managed process of a profile
+    // that sends Twitch messages, from the current tokens at every spawn.
+    request.twitch = (sessions.is_some() && twitch::uses_twitch(&request.profile))
+        .then(|| app.state::<AppState>().twitch.launch())
+        .flatten();
+    let request = &request;
     // One forwarder per spawn: nothing of this process reaches the driver
     // after its exit (see `SpawnForwarder`).
     let forwarder = sessions.map(session::SpawnForwarder::new);
     let emit: service::Emit = Arc::new(move |message| {
         if let Some(forwarder) = &forwarder {
             forwarder.forward(&message);
+        }
+        // A 401 in a service: the app, the only refresher, renews the token.
+        if let service::ServiceMessage::Record(payload) = &message
+            && twitch::is_token_rejected(&payload.record)
+        {
+            handle.state::<AppState>().twitch.on_rejected();
         }
         let emitted = match message {
             service::ServiceMessage::Record(payload) => handle.emit(events.record(), payload),
@@ -2275,6 +2288,7 @@ fn streamlabs_status(
     state.streamlabs.probe()
 }
 
+
 // The Streamlabs listings for the editor name fields, like the OBS ones: one
 // short loopback connection per reply with the saved endpoint and the held
 // token, which never reaches the webview. Refused without connecting while
@@ -2338,6 +2352,17 @@ fn twitch_sign_in_start(state: State<'_, AppState>) -> Result<twitch::TwitchSign
 #[tauri::command(async)]
 fn twitch_sign_in_poll(state: State<'_, AppState>) -> Result<twitch::TwitchSignInPollView, String> {
     state.twitch.sign_in_poll()
+}
+
+#[tauri::command]
+fn twitch_cancel_sign_in(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.sign_in_cancel();
+    state.twitch.get()
+}
+
+#[tauri::command]
+fn twitch_sign_out(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.sign_out()
 }
 
 // The category (game) names matching `query`, for the editor's category field.
@@ -2555,6 +2580,15 @@ pub fn run() {
             app.manage(AppState::open(app_data));
             menubar::init(app.handle());
             let state = app.state::<AppState>();
+            // A renewed Twitch token reaches the running services of that user in place.
+            let pusher = app.handle().clone();
+            state.twitch.set_pusher(Box::new(move |user_id, token| {
+                pusher
+                    .state::<AppState>()
+                    .services
+                    .push_twitch_token(user_id, token);
+            }));
+            state.twitch.start_maintainer();
             // Plugin processes, started for the module runs that execute a profile using them.
             #[cfg(unix)]
             if let Some(plugins_dir) = plugins_dir {
@@ -2721,6 +2755,8 @@ pub fn run() {
             twitch_sign_in_start,
             twitch_sign_in_poll,
             twitch_categories,
+            twitch_cancel_sign_in,
+            twitch_sign_out,
             switch_session_profile,
             session_profile,
             apply_saved_profile,

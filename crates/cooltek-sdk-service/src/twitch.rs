@@ -114,6 +114,20 @@ pub const MAX_CLIP_URL_BYTES: usize = 512;
 /// Twitch client id and tokens.
 pub const TWITCH_UNAVAILABLE: &str = "Twitch is not configured for this run (turn on Twitch in OpenStreamHub Settings and sign in, or pass --twitch-client-id with --twitch-token-stdin); no action was taken";
 
+/// The record a service writes after a Helix 401, asking the app to renew
+/// the token; the app answers by pushing a new access token over the control
+/// channel (`twitch_token`).
+pub const TOKEN_REJECTED_RECORD: &str = "twitch_token_rejected";
+
+/// Called after a 401, so the app can renew the token.
+pub type RejectedHook = Arc<dyn Fn() + Send + Sync>;
+
+/// The `twitch_token` control request carrying `token`: the only place a
+/// token is serialized for the control channel.
+pub fn token_push_request(token: &TwitchToken) -> Value {
+    json!({"type": "twitch_token", "access_token": token.as_str()})
+}
+
 /// The Helix API root. Fixed; a profile can never name a host.
 pub const HELIX: &str = "https://api.twitch.tv/helix";
 /// The OAuth root. Fixed.
@@ -342,8 +356,8 @@ impl TwitchToken {
                 "Twitch token must be nonempty and at most {MAX_TOKEN_BYTES} bytes"
             ));
         }
-        if token.chars().any(char::is_control) {
-            return Err("Twitch token must not contain control characters".into());
+        if token.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err("Twitch token must not contain whitespace or control characters".into());
         }
         Ok(Self(token))
     }
@@ -416,6 +430,8 @@ pub struct TwitchClient {
     /// `twitch_open_last_clip` opens. In memory only: it does not survive a
     /// restart, like the official app's.
     last_clip: Arc<Mutex<Option<String>>>,
+    /// Called after a 401, so the app can renew the token.
+    rejected: Option<RejectedHook>,
 }
 
 impl Clone for TwitchClient {
@@ -427,6 +443,7 @@ impl Clone for TwitchClient {
             timeout: self.timeout,
             cancellation: self.cancellation.clone(),
             last_clip: Arc::clone(&self.last_clip),
+            rejected: self.rejected.clone(),
         }
     }
 }
@@ -475,6 +492,7 @@ impl TwitchClient {
             transport: Arc::new(Mutex::new(transport)),
             cancellation: None,
             last_clip: Arc::new(Mutex::new(None)),
+            rejected: None,
             client_id,
         }
     }
@@ -508,6 +526,26 @@ impl TwitchClient {
         if let Ok(mut held) = self.tokens.lock() {
             *held = Some(Tokens { access, refresh });
         }
+    }
+
+    /// Replaces the access token only (the `twitch_token` control request,
+    /// after the app refreshed the pair and handed the new one over).
+    pub fn set_access_token(&self, token: TwitchToken) -> Result<(), String> {
+        let mut held = self
+            .tokens
+            .lock()
+            .map_err(|_| "the Twitch sign-in is unavailable".to_string())?;
+        match &mut *held {
+            Some(tokens) => tokens.access = token,
+            None => return Err("Twitch is not signed in for this run".to_string()),
+        }
+        Ok(())
+    }
+
+    /// Calls `hook` after every 401 the API answers to a request.
+    pub fn with_rejected_hook(mut self, hook: RejectedHook) -> Self {
+        self.rejected = Some(hook);
+        self
     }
 
     /// Whether tokens are held, without reading them.
@@ -600,13 +638,80 @@ impl TwitchClient {
             user: None,
         };
         match session.validate(&tokens.access) {
-            Ok(()) => {}
+            Ok(_) => {}
             Err(status) => return status,
         }
         match session.user() {
             Ok(_) => TwitchStatus::Connected,
             Err(_) => TwitchStatus::Failed,
         }
+    }
+
+    /// Validates the held access token (`GET /oauth2/validate`), refreshing
+    /// once on a 401, and returns Twitch's `expires_in` in seconds.
+    /// `Err(TokenRefused)` means the token and the refresh were both refused.
+    pub fn validate_token(&self) -> Result<u64, TwitchStatus> {
+        let Some(tokens) = self.tokens() else {
+            return Err(TwitchStatus::NotSignedIn);
+        };
+        let deadline = Instant::now() + self.timeout;
+        let mut session = Session {
+            client: self,
+            deadline,
+            user: None,
+        };
+        session.validate(&tokens.access)
+    }
+
+    /// Refreshes the pair once and returns the new tokens, which this client
+    /// already holds. `Rejected` means the refresh token is gone: sign in again.
+    pub fn refresh_tokens(&self) -> Result<(TwitchToken, TwitchToken), RefreshError> {
+        let deadline = Instant::now() + self.timeout;
+        let mut session = Session {
+            client: self,
+            deadline,
+            user: None,
+        };
+        session.refresh()?;
+        self.tokens()
+            .map(|tokens| (tokens.access, tokens.refresh))
+            .ok_or_else(|| RefreshError::Failed("the refreshed pair was not held".into()))
+    }
+
+    /// Best-effort `POST /oauth2/revoke` for the held access token (sign-out).
+    /// A failure is ignored.
+    pub fn revoke(&self) {
+        let Some(tokens) = self.tokens() else {
+            return;
+        };
+        let deadline = Instant::now() + self.timeout;
+        let mut session = Session {
+            client: self,
+            deadline,
+            user: None,
+        };
+        let body = form(&[
+            ("client_id", self.client_id.as_str()),
+            ("token", tokens.access.as_str()),
+        ]);
+        let _ = session.raw(HttpRequest {
+            method: "POST",
+            url: format!("{OAUTH}/revoke"),
+            body: Some(body),
+            content_type: Some("application/x-www-form-urlencoded"),
+            auth: None,
+        });
+    }
+
+    /// The signed-in user's `(id, login)` through `GET /helix/users`.
+    pub fn signed_in_user(&self) -> Result<(String, String), String> {
+        let deadline = Instant::now() + self.timeout;
+        let mut session = Session {
+            client: self,
+            deadline,
+            user: None,
+        };
+        session.user().cloned()
     }
 
     /// Starts the device sign-in: asks Twitch for a device code and the
@@ -779,13 +884,36 @@ impl TwitchClient {
             .map(|m| crate::obs::sanitize(&m))
             .filter(|m| !m.trim().is_empty());
         match response.status {
-            401 => format!("{what}: Twitch rejected the access token (HTTP 401)"),
+            401 => {
+                if let Some(hook) = &self.rejected {
+                    hook();
+                }
+                format!("{what}: Twitch rejected the access token (HTTP 401)")
+            }
             429 => format!("{what}: Twitch rate-limited the request (HTTP 429); try again later"),
             status => match message {
                 Some(message) => format!("{what}: Twitch answered HTTP {status}: {message}"),
                 None => format!("{what}: Twitch answered HTTP {status}"),
             },
         }
+    }
+}
+
+/// Why a token refresh failed.
+#[derive(Debug)]
+pub enum RefreshError {
+    /// 400 or 401 with the status: the refresh token is no longer valid; sign in again.
+    Rejected(u16),
+    /// Anything else: the old pair is kept for a later try.
+    Failed(String),
+}
+
+fn refresh_error_string(error: RefreshError) -> String {
+    match error {
+        RefreshError::Rejected(status) => {
+            format!("the token refresh was refused with HTTP {status}; sign in again")
+        }
+        RefreshError::Failed(message) => message,
     }
 }
 
@@ -913,7 +1041,7 @@ impl Session<'_> {
             body.as_ref().map(|(_, ct)| *ct),
         )?;
         if response.status == 401 {
-            self.refresh()?;
+            self.refresh().map_err(refresh_error_string)?;
             let response = self.call_authed(
                 method,
                 &url,
@@ -946,8 +1074,9 @@ impl Session<'_> {
     }
 
     /// Validates the access token (`GET /oauth2/validate`, `OAuth` scheme),
-    /// refreshing once on a 401, and checks the token's client id.
-    fn validate(&mut self, access: &TwitchToken) -> Result<(), TwitchStatus> {
+    /// refreshing once on a 401, and checks the token's client id. On success
+    /// returns Twitch's `expires_in` in seconds.
+    fn validate(&mut self, access: &TwitchToken) -> Result<u64, TwitchStatus> {
         let response = self
             .raw(HttpRequest {
                 method: "GET",
@@ -988,34 +1117,40 @@ impl Session<'_> {
             .parse(response, "the token validation")
             .map_err(|_| TwitchStatus::Failed)?;
         match body.get("client_id").and_then(Value::as_str) {
-            Some(client_id) if client_id == self.client.client_id.as_str() => Ok(()),
+            Some(client_id) if client_id == self.client.client_id.as_str() => {
+                Ok(body.get("expires_in").and_then(Value::as_u64).unwrap_or(0))
+            }
             Some(_) => Err(TwitchStatus::DifferentClient),
             None => Err(TwitchStatus::Failed),
         }
     }
 
     /// Refreshes the tokens once (`POST /oauth2/token`, no client secret).
-    fn refresh(&mut self) -> Result<(), String> {
-        let tokens = self
-            .client
-            .tokens()
-            .ok_or("Twitch is not signed in; no request was sent")?;
+    fn refresh(&mut self) -> Result<(), RefreshError> {
+        let tokens = self.client.tokens().ok_or_else(|| {
+            RefreshError::Failed("Twitch is not signed in; no request was sent".into())
+        })?;
         let body = form(&[
             ("grant_type", "refresh_token"),
             ("refresh_token", tokens.refresh.as_str()),
             ("client_id", self.client.client_id.as_str()),
         ]);
-        let response = self.raw(HttpRequest {
-            method: "POST",
-            url: format!("{OAUTH}/token"),
-            body: Some(body),
-            content_type: Some("application/x-www-form-urlencoded"),
-            auth: None,
-        })?;
+        let response = self
+            .raw(HttpRequest {
+                method: "POST",
+                url: format!("{OAUTH}/token"),
+                body: Some(body),
+                content_type: Some("application/x-www-form-urlencoded"),
+                auth: None,
+            })
+            .map_err(RefreshError::Failed)?;
         if response.status == 401 || response.status == 400 {
-            return Err(self.client.helix_error(&response, "the token refresh"));
+            return Err(RefreshError::Rejected(response.status));
         }
-        let body = self.client.parse(response, "the token refresh")?;
+        let body = self
+            .client
+            .parse(response, "the token refresh")
+            .map_err(RefreshError::Failed)?;
         let access = body
             .get("access_token")
             .and_then(Value::as_str)
@@ -1029,7 +1164,9 @@ impl Session<'_> {
                 self.client.set_tokens(access, refresh);
                 Ok(())
             }
-            _ => Err("Twitch's refresh reply has no usable tokens".into()),
+            _ => Err(RefreshError::Failed(
+                "Twitch's refresh reply has no usable tokens".into(),
+            )),
         }
     }
 

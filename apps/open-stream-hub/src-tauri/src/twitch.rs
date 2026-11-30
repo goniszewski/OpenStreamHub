@@ -33,17 +33,28 @@
 
 use crate::{keychain::PasswordVault, store};
 use cooltek_sdk_service::twitch::{
-    DevicePoll, TwitchClient, TwitchClientId, TwitchStatus, TwitchToken,
+    DevicePoll, RefreshError, TOKEN_REJECTED_RECORD, TwitchClient, TwitchClientId, TwitchStatus,
+    TwitchToken,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 const MAX_FILE_BYTES: usize = 4 * 1024;
 const FILE_NAME: &str = "twitch-settings.json";
+
+/// Twitch asks apps to validate a token at start and then hourly.
+pub const VALIDATE_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Refresh once less than this is left of the four-hour access token.
+pub const REFRESH_WHEN_LEFT: Duration = Duration::from_secs(45 * 60);
+/// At most one refresh per this long (a rejected token, a second caller).
+pub const REFRESH_GAP: Duration = Duration::from_secs(60);
+/// How often the maintainer looks at the token.
+pub const MAINTAIN_EVERY: Duration = Duration::from_secs(60);
 
 /// The stored setting. Off by default, no client id.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +63,12 @@ pub struct TwitchSettings {
     pub enabled: bool,
     /// The user's own Twitch application client id; empty when not set.
     pub client_id: String,
+    /// The signed-in user's id, set after sign-in. Not secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    /// The signed-in user's login, set after sign-in. Not secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 
 impl TwitchSettings {
@@ -80,6 +97,8 @@ pub struct TwitchLaunch {
     pub client_id: TwitchClientId,
     pub access: TwitchToken,
     pub refresh: TwitchToken,
+    /// The signed-in user's id, so a renewed token reaches only this user's runs.
+    pub user_id: String,
 }
 
 /// `masterhub-service run` arguments for a session's Twitch connection: the
@@ -160,7 +179,14 @@ impl SettingsFile {
     }
 }
 
+/// Pushes a renewed access token to the running services of one signed-in
+/// user (`services.push_twitch_token`). Set once at start-up.
+pub type Pusher = Box<dyn Fn(&str, &TwitchToken) + Send + Sync>;
+
 /// Settings storage and the held tokens; the lock serializes read-modify-write.
+/// Refresh tokens are single-use and several services run at once, so this
+/// state is the only place that refreshes: under `refresh_lock`, storing the
+/// new pair before the new access token is pushed to running services.
 pub struct TwitchState {
     file: Result<SettingsFile, String>,
     lock: Mutex<()>,
@@ -171,10 +197,20 @@ pub struct TwitchState {
     /// Set once the vault has been read (or has failed to be), so the
     /// Keychain is asked at most once per launch.
     vault_read: Mutex<bool>,
+    /// Serializes refreshes: the only refresher holds it for the whole swap.
+    refresh_lock: Mutex<()>,
+    /// When the pair was last refreshed (at most one refresh per [`REFRESH_GAP`]).
+    refreshed_at: Mutex<Option<Instant>>,
+    /// When the access token was last validated, and when it stops being valid.
+    validated_at: Mutex<Option<Instant>>,
+    expires_at: Mutex<Option<Instant>>,
+    /// Set by `sign_in_cancel` to stop a sign-in in progress.
+    cancel_sign_in: Mutex<bool>,
+    pusher: OnceLock<Pusher>,
 }
 
 impl TwitchState {
-    pub fn open(app_data: Result<&Path, String>) -> Self {
+    pub fn open(app_data: Result<&Path, String>) -> Arc<Self> {
         #[cfg(all(target_os = "macos", not(test), not(debug_assertions)))]
         let vault: Box<dyn PasswordVault> =
             Box::new(crate::keychain::Keychain(crate::keychain::TWITCH_TOKENS));
@@ -186,8 +222,8 @@ impl TwitchState {
         Self::open_with_vault(app_data, vault)
     }
 
-    pub fn open_with_vault(app_data: Result<&Path, String>, vault: Box<dyn PasswordVault>) -> Self {
-        Self {
+    pub fn open_with_vault(app_data: Result<&Path, String>, vault: Box<dyn PasswordVault>) -> Arc<Self> {
+        Arc::new(Self {
             file: app_data.map(|directory| SettingsFile {
                 directory: directory.to_path_buf(),
             }),
@@ -196,7 +232,18 @@ impl TwitchState {
             vault,
             device_code: Mutex::new(None),
             vault_read: Mutex::new(false),
-        }
+            refresh_lock: Mutex::new(()),
+            refreshed_at: Mutex::new(None),
+            validated_at: Mutex::new(None),
+            expires_at: Mutex::new(None),
+            cancel_sign_in: Mutex::new(false),
+            pusher: OnceLock::new(),
+        })
+    }
+
+    /// Sets the pusher once; later calls are ignored.
+    pub fn set_pusher(&self, pusher: Pusher) {
+        let _ = self.pusher.set(pusher);
     }
 
     /// The held tokens, reading the vault the first time. The vault holds
@@ -239,13 +286,30 @@ impl TwitchState {
     pub fn set(&self, settings: TwitchSettings) -> Result<TwitchSettingsView, String> {
         settings.client_id()?;
         let file = self.file.as_ref().map_err(Clone::clone)?;
-        {
+        let previous = {
             let _guard = self
                 .lock
                 .lock()
                 .map_err(|_| "Twitch settings lock is unavailable".to_string())?;
-            if file.load()? != settings {
+            let previous = file.load()?;
+            if previous != settings {
                 file.save(&settings)?;
+            }
+            previous
+        };
+        // The tokens belong to the old application: saving another client id
+        // or turning Twitch off forgets them and the signed-in user.
+        if previous.client_id != settings.client_id || (previous.enabled && !settings.enabled) {
+            self.set_tokens(None)?;
+            let mut cleared = settings.clone();
+            cleared.user_id = None;
+            cleared.login = None;
+            let _guard = self
+                .lock
+                .lock()
+                .map_err(|_| "Twitch settings lock is unavailable".to_string())?;
+            if file.load()?.user_id.is_some() || file.load()?.login.is_some() {
+                file.save(&cleared)?;
             }
         }
         Ok(TwitchSettingsView {
@@ -297,6 +361,7 @@ impl TwitchState {
             client_id,
             access,
             refresh,
+            user_id: settings.user_id.unwrap_or_default(),
         })
     }
 
@@ -362,6 +427,10 @@ impl TwitchState {
         let client = self.client(false)?;
         let sign_in = client.start_device_sign_in()?;
         *self
+            .cancel_sign_in
+            .lock()
+            .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = false;
+        *self
             .device_code
             .lock()
             .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? =
@@ -378,6 +447,21 @@ impl TwitchState {
     /// in the vault and held for this launch; the reply says so, never the
     /// tokens.
     pub fn sign_in_poll(&self) -> Result<TwitchSignInPollView, String> {
+        if *self
+            .cancel_sign_in
+            .lock()
+            .map_err(|_| "Twitch sign-in lock is unavailable".to_string())?
+        {
+            *self
+                .device_code
+                .lock()
+                .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = None;
+            *self
+                .cancel_sign_in
+                .lock()
+                .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = false;
+            return Ok(TwitchSignInPollView::cancelled());
+        }
         let client = self.client(false)?;
         let device_code = self
             .device_code
@@ -404,6 +488,34 @@ impl TwitchState {
                 line.extend(refresh.stdin_line());
                 let item = String::from_utf8_lossy(&line).into_owned();
                 self.set_tokens(Some(item))?;
+                // Remember the signed-in user (not secret) and when the access
+                // token stops being valid, for the maintainer and the pusher.
+                let client = self.client(true)?;
+                if let Ok((user_id, login)) = client.signed_in_user() {
+                    let mut settings = self.load()?;
+                    settings.user_id = Some(user_id);
+                    settings.login = Some(login);
+                    let file = self.file.as_ref().map_err(Clone::clone)?;
+                    let _guard = self
+                        .lock
+                        .lock()
+                        .map_err(|_| "Twitch settings lock is unavailable".to_string())?;
+                    if file.load()? != settings {
+                        file.save(&settings)?;
+                    }
+                }
+                if let Ok(expires_in) = client.validate_token() {
+                    *self
+                        .expires_at
+                        .lock()
+                        .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? =
+                        Some(Instant::now() + Duration::from_secs(expires_in));
+                }
+                *self
+                    .validated_at
+                    .lock()
+                    .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? =
+                    Some(Instant::now());
                 Ok(TwitchSignInPollView::done(expires_in))
             }
         }
@@ -420,6 +532,200 @@ impl TwitchState {
         }
         self.client(true)?.list_categories(query)
     }
+
+    /// Stops a sign-in in progress; the next poll answers `cancelled`.
+    pub fn sign_in_cancel(&self) {
+        if let Ok(mut cancel) = self.cancel_sign_in.lock() {
+            *cancel = true;
+        }
+    }
+
+    /// Signs out: revokes the token at Twitch (best effort), forgets it
+    /// everywhere and clears the signed-in user. The switch and client id stay.
+    pub fn sign_out(&self) -> Result<TwitchSettingsView, String> {
+        if let Ok(client) = self.client(true) {
+            client.revoke();
+        }
+        *self
+            .device_code
+            .lock()
+            .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = None;
+        *self
+            .cancel_sign_in
+            .lock()
+            .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = false;
+        for slot in [
+            &self.refreshed_at,
+            &self.validated_at,
+            &self.expires_at,
+        ] {
+            *slot
+                .lock()
+                .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = None;
+        }
+        let view = self.set_tokens(None)?;
+        let mut settings = view.settings.clone();
+        settings.user_id = None;
+        settings.login = None;
+        let file = self.file.as_ref().map_err(Clone::clone)?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "Twitch settings lock is unavailable".to_string())?;
+        if file.load()? != settings {
+            file.save(&settings)?;
+        }
+        Ok(TwitchSettingsView {
+            settings,
+            tokens_set: false,
+        })
+    }
+
+    /// Renews the pair: the only refresher (refresh tokens are single-use),
+    /// under `refresh_lock`, storing the new pair in the vault before the new
+    /// access token is pushed to running services. At most once per
+    /// [`REFRESH_GAP`]. A rejected refresh signs out.
+    pub fn refresh(&self, now: Instant) -> Result<(), String> {
+        let _refresh = self
+            .refresh_lock
+            .lock()
+            .map_err(|_| "Twitch refresh lock is unavailable".to_string())?;
+        let settings = self.load()?;
+        if !settings.enabled {
+            return Err("Twitch is off in OpenStreamHub Settings".into());
+        }
+        let Some((_, _)) = self.held_tokens() else {
+            return Err("not signed in to Twitch".into());
+        };
+        if self
+            .refreshed_at
+            .lock()
+            .map_err(|_| "Twitch sign-in lock is unavailable".to_string())?
+            .is_some_and(|at| now.saturating_duration_since(at) < REFRESH_GAP)
+        {
+            return Ok(());
+        }
+        let client = self.client(true)?;
+        match client.refresh_tokens() {
+            Ok((access, refresh)) => {
+                let mut line = access.stdin_line();
+                line.extend(refresh.stdin_line());
+                let item = String::from_utf8_lossy(&line).into_owned();
+                // Store the pair first, then push the new access token.
+                self.set_tokens(Some(item))?;
+                *self
+                    .refreshed_at
+                    .lock()
+                    .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = Some(now);
+                if let Some(user_id) = settings.user_id.clone()
+                    && let Some(push) = self.pusher.get()
+                {
+                    push(&user_id, &access);
+                }
+                Ok(())
+            }
+            Err(RefreshError::Rejected) => {
+                let _ = self.sign_out();
+                Err("the Twitch sign-in expired; sign in again".to_string())
+            }
+            Err(RefreshError::Failed(error)) => Err(error),
+        }
+    }
+
+    /// The minute check: validates at the first look and then hourly, and
+    /// refreshes on an invalid token and when less than [`REFRESH_WHEN_LEFT`]
+    /// of the access token is left. Does nothing while Twitch is off or
+    /// signed out.
+    pub fn maintain(&self, now: Instant) {
+        let Ok(settings) = self.load() else {
+            return;
+        };
+        if !settings.enabled || settings.user_id.is_none() {
+            return;
+        }
+        if self.held_tokens().is_none() {
+            return;
+        }
+        let client = match self.client(true) {
+            Ok(client) => client,
+            Err(_) => return,
+        };
+        let due = self
+            .validated_at
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+            .is_none_or(|at| now.saturating_duration_since(at) >= VALIDATE_EVERY);
+        if due {
+            match client.validate_token() {
+                Ok(expires_in) => {
+                    if let Ok(mut validated) = self.validated_at.lock() {
+                        *validated = Some(now);
+                    }
+                    if let Ok(mut expires) = self.expires_at.lock() {
+                        *expires = Some(now + Duration::from_secs(expires_in));
+                    }
+                }
+                Err(TwitchStatus::TokenRefused) => {
+                    if let Ok(mut validated) = self.validated_at.lock() {
+                        *validated = Some(now);
+                    }
+                    let _ = self.refresh(now);
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+        let expiring = self
+            .expires_at
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+            .is_some_and(|at| at.saturating_duration_since(now) < REFRESH_WHEN_LEFT);
+        if expiring {
+            let _ = self.refresh(now);
+        }
+    }
+
+    /// A service got a 401 (`twitch_token_rejected`): refresh on a thread of
+    /// its own, then the pusher hands the new token to the running services.
+    pub fn on_rejected(self: &Arc<Self>) {
+        let state = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("twitch-refresh".into())
+            .spawn(move || {
+                let _ = state.refresh(Instant::now());
+            });
+    }
+
+    /// Runs [`TwitchState::maintain`] every [`MAINTAIN_EVERY`] for the life of
+    /// the app.
+    pub fn start_maintainer(self: &Arc<Self>) {
+        let state = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("twitch-maintainer".into())
+            .spawn(move || loop {
+                state.maintain(Instant::now());
+                std::thread::sleep(MAINTAIN_EVERY);
+            });
+    }
+}
+
+/// Whether a service record asks for a new token (`twitch_token_rejected`,
+/// schema 1).
+pub fn is_token_rejected(record: &serde_json::Value) -> bool {
+    record.get("type").and_then(|kind| kind.as_str()) == Some(TOKEN_REJECTED_RECORD)
+        && record
+            .get("schema_version")
+            .and_then(|version| version.as_u64())
+            == Some(1)
+}
+
+/// Whether `profile` binds a Twitch action anywhere.
+pub fn uses_twitch(profile: &cooltek_sdk_service::Profile) -> bool {
+    let mut used = false;
+    profile.for_each_action(|action| used |= action.uses_twitch());
+    used
 }
 
 /// Splits a vault item into the token pair. Errors never contain the text.
@@ -510,6 +816,12 @@ impl TwitchSignInPollView {
     fn expired() -> Self {
         Self {
             status: "expired",
+            expires_in: None,
+        }
+    }
+    fn cancelled() -> Self {
+        Self {
+            status: "cancelled",
             expires_in: None,
         }
     }

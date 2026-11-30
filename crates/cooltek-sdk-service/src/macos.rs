@@ -3525,6 +3525,139 @@ mod tests {
         assert!(state.lock().unwrap().requests.is_empty());
     }
 
+    fn twitch_client(
+        transport: crate::twitch::tests_support::SharedTransport,
+    ) -> crate::twitch::TwitchClient {
+        crate::twitch::TwitchClient::with_transport(
+            crate::twitch::TwitchClientId::new("abcdefghijklmnopqrstuvwxyz0123".into()).unwrap(),
+            Some((
+                crate::twitch::TwitchToken::new("s3cret0token".into()).unwrap(),
+                crate::twitch::TwitchToken::new("r3fresh0token".into()).unwrap(),
+            )),
+            Box::new(transport),
+        )
+    }
+
+    fn shared(
+        replies: Vec<crate::twitch::tests_support::Reply>,
+    ) -> (
+        crate::twitch::tests_support::SharedTransport,
+        std::sync::Arc<std::sync::Mutex<crate::twitch::tests_support::FakeTransport>>,
+    ) {
+        let fake = std::sync::Arc::new(std::sync::Mutex::new(
+            crate::twitch::tests_support::FakeTransport::new(replies),
+        ));
+        (
+            crate::twitch::tests_support::SharedTransport(std::sync::Arc::clone(&fake)),
+            fake,
+        )
+    }
+
+    fn users_ok() -> crate::twitch::tests_support::Reply {
+        crate::twitch::tests_support::Reply::Status(
+            200,
+            r#"{"data":[{"id":"12345","login":"someone"}]}"#.into(),
+        )
+    }
+
+    #[test]
+    fn twitch_actions_without_a_session_are_unavailable_and_start_nothing() {
+        use crate::twitch::TWITCH_UNAVAILABLE;
+        let (mut dispatcher, state) = fake(vec![]);
+        let message = || Action::TwitchChatMessage {
+            message: "hi".into(),
+        };
+        assert_eq!(dispatcher.unavailable(&message()), Some(TWITCH_UNAVAILABLE));
+        assert_eq!(
+            dispatcher.dispatch(&message()).unwrap_err(),
+            TWITCH_UNAVAILABLE
+        );
+        let sequence = Action::MultiAction {
+            actions: vec![Action::ToggleMute, message()],
+        };
+        assert_eq!(dispatcher.unavailable(&sequence), Some(TWITCH_UNAVAILABLE));
+        assert_eq!(dispatcher.unavailable(&Action::ToggleMute), None);
+        assert!(state.lock().unwrap().requests.is_empty());
+    }
+
+    #[test]
+    fn a_twitch_message_is_one_request_with_the_token_on_the_auth_header_only() {
+        use crate::twitch::tests_support::Reply;
+        let (transport, seen) = shared(vec![
+            users_ok(),
+            Reply::Status(200, r#"{"data":[{"is_sent":true}]}"#.into()),
+        ]);
+        let mut dispatcher = fake(vec![]).0.with_twitch(Some(twitch_client(transport)));
+        assert_eq!(
+            dispatcher.unavailable(&Action::TwitchChatMessage {
+                message: "x".into()
+            }),
+            None
+        );
+        dispatcher
+            .dispatch(&Action::TwitchChatMessage {
+                message: "Hello \"chat\"".into(),
+            })
+            .unwrap();
+        let guard = seen.lock().unwrap();
+        let seen = &guard.seen;
+        // GET /users, then POST /helix/chat/messages.
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[1].method, "POST");
+        assert!(
+            seen[1].url.ends_with("/helix/chat/messages"),
+            "{}",
+            seen[1].url
+        );
+        assert_eq!(seen[1].auth_scheme, Some("Bearer"));
+        let body = seen[1].body.clone().unwrap();
+        assert!(body.contains("Hello \\\"chat\\\""), "{body}");
+        assert!(body.contains(r#""broadcaster_id":"12345""#), "{body}");
+        // The recorded request never carries the token: only the auth scheme.
+        assert!(!format!("{:?}", seen).contains("s3cret0token"));
+    }
+
+    #[test]
+    fn a_twitch_step_fails_its_sequence_on_a_rejected_token_and_fires_the_hook() {
+        use crate::twitch::tests_support::Reply;
+        let rejected = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&rejected);
+        let (transport, seen) = shared(vec![
+            users_ok(),
+            // The message is answered 401, the refresh succeeds, the retry is 401 again.
+            Reply::Status(401, r#"{"message":"Invalid OAuth token"}"#.into()),
+            Reply::Status(
+                200,
+                r#"{"access_token":"new0token","refresh_token":"newr3fresh"}"#.into(),
+            ),
+            Reply::Status(401, r#"{"message":"Invalid OAuth token"}"#.into()),
+        ]);
+        let client = twitch_client(transport).with_rejected_hook(Arc::new(move || {
+            flag.store(true, Ordering::SeqCst);
+        }));
+        let mut dispatcher = fake(vec![success("")]).0.with_twitch(Some(client));
+        let error = dispatcher
+            .dispatch(&Action::MultiAction {
+                actions: vec![
+                    Action::Shortcut {
+                        key: "a".into(),
+                        modifiers: vec![],
+                    },
+                    Action::TwitchChatMessage {
+                        message: "hi".into(),
+                    },
+                ],
+            })
+            .unwrap_err();
+        assert!(
+            error.contains("step 2 of 2 (twitch_chat_message)") && error.contains("HTTP 401"),
+            "{error}"
+        );
+        assert!(rejected.load(Ordering::SeqCst));
+        // users, message, refresh, retried message: never more.
+        assert_eq!(seen.lock().unwrap().seen.len(), 4);
+    }
+
     #[test]
     fn streamlabs_actions_and_steps_run_through_the_client() {
         use crate::streamlabs::{

@@ -58,6 +58,7 @@
 //! - On the dial, `page` names the dial function (`"function:2"`, or `"dial"` for a profile without dial functions),
 //!   `slot` is 0, and the picture is a 240×240 baseline JPEG of at most 40 KiB, shown instead of the dial's own face
 //!   while that function is current.
+//! - `{"id":14,"type":"obs_disable"}` and `{"id":15,"type":"streamlabs_disable"}` stop a run started with OBS or Streamlabs from contacting it again (the app turned it off); later `obs_*` or `streamlabs_*` actions and OBS conditions fail without connecting.
 //! - `{"id":13,"type":"twitch_disable"}` stops a run started with Twitch from sending anything more to Twitch (the app turned Twitch off or signed out); later `twitch_*` actions fail without any request.
 //! - `{"id":12,"type":"twitch_token","access_token":"<token>"}` replaces the access token of a run started with
 //!   `--twitch-token-stdin`, after the supervisor (the only one that refreshes) renewed it. The token is never echoed.
@@ -99,6 +100,10 @@ pub struct Hooks {
     /// The keys plugins draw, for `plugin_image` and `plugin_image_clear`: a keypad run that draws its pages, or a dial
     /// run that draws its screen.
     pub plugin_images: Option<crate::plugin_image::PluginKeys>,
+    /// The run's OBS client, which `obs_disable` stops.
+    pub obs: Option<cooltek_sdk_service::obs::ObsClient>,
+    /// The run's Streamlabs client, which `streamlabs_disable` stops.
+    pub streamlabs: Option<cooltek_sdk_service::streamlabs::StreamlabsClient>,
     /// The run's Twitch client, whose access token `twitch_token` replaces.
     pub twitch: Option<cooltek_sdk_service::twitch::TwitchClient>,
     /// The key report length, read from the module's descriptor with the first key image only.
@@ -168,6 +173,8 @@ enum Request {
         access_token: String,
     },
     TwitchDisable,
+    ObsDisable,
+    StreamlabsDisable,
     PluginResult {
         request: u64,
         ok: bool,
@@ -321,6 +328,20 @@ pub fn answer<T: ReportTransport + ?Sized>(
                 .and_then(|token| twitch.set_access_token(token))
                 .map(|()| json!({})),
             None => Err("this run has no Twitch sign-in".to_string()),
+        },
+        (Request::ObsDisable, _) => match &hooks.obs {
+            Some(obs) => {
+                obs.disable();
+                Ok(json!({}))
+            }
+            None => Err("this run has no OBS connection".to_string()),
+        },
+        (Request::StreamlabsDisable, _) => match &hooks.streamlabs {
+            Some(streamlabs) => {
+                streamlabs.disable();
+                Ok(json!({}))
+            }
+            None => Err("this run has no Streamlabs connection".to_string()),
         },
         (Request::TwitchDisable, _) => match &hooks.twitch {
             Some(twitch) => {
@@ -524,6 +545,33 @@ mod tests {
         assert!(client.is_disabled());
         let without = answer(&fake(), None, &Hooks::default(), line);
         assert_eq!(without["ok"], false);
+    }
+
+    #[test]
+    fn obs_and_streamlabs_disable_stop_the_runs_clients() {
+        use cooltek_sdk_service::{
+            obs::{ObsClient, ObsEndpoint},
+            streamlabs::{StreamlabsClient, StreamlabsEndpoint, StreamlabsToken},
+        };
+        let obs = ObsClient::new(ObsEndpoint::parse("127.0.0.1:4455").unwrap(), None);
+        let streamlabs = StreamlabsClient::new(
+            StreamlabsEndpoint::parse("127.0.0.1:59650").unwrap(),
+            StreamlabsToken::new("t0ken".into()).unwrap(),
+        );
+        let hooks = Hooks {
+            obs: Some(obs.clone()),
+            streamlabs: Some(streamlabs.clone()),
+            ..Hooks::default()
+        };
+        for (id, kind) in [(7, "obs_disable"), (8, "streamlabs_disable")] {
+            let line = format!(r#"{{"id":{id},"type":"{kind}"}}"#);
+            let result = answer(&fake(), None, &hooks, &line);
+            assert_eq!(result, json!({"type":"control_result","id":id,"ok":true}));
+            let without = answer(&fake(), None, &Hooks::default(), &line);
+            assert_eq!(without["ok"], false);
+        }
+        assert!(obs.is_disabled());
+        assert!(streamlabs.is_disabled());
     }
 
     #[test]

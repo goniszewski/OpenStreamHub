@@ -453,6 +453,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     }
                 }))
             });
+            let (control_obs, control_streamlabs) = (obs.clone(), streamlabs.clone());
             let control_twitch = twitch.clone();
             let control_out = stdout.clone();
             let plugins = plugin_host.then(|| {
@@ -531,6 +532,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     variables: Some(variables.clone()),
                     plugins: plugins.clone(),
                     plugin_images: plugin_keys.clone(),
+                    obs: control_obs,
+                    streamlabs: control_streamlabs,
                     twitch: control_twitch,
                     profile: profile_slot.map(|slot| {
                         let variables = variables.clone();

@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 
 const MAX_FILE_BYTES: usize = 4 * 1024;
@@ -169,6 +169,8 @@ pub struct ObsState {
     /// Set once the vault has been read (or has failed to be), so the
     /// Keychain is asked at most once per launch.
     vault_read: Mutex<bool>,
+    /// Called when the switch goes from on to off, to stop running services.
+    disabler: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl ObsState {
@@ -191,7 +193,14 @@ impl ObsState {
             password: Mutex::new(None),
             vault,
             vault_read: Mutex::new(false),
+            disabler: OnceLock::new(),
         }
+    }
+
+    /// Sets the callback that stops running services once OBS is switched
+    /// off (`services.disable_obs`). Set once at start-up; later calls are ignored.
+    pub fn set_disabler(&self, disabler: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.disabler.set(disabler);
     }
 
     /// The held password, reading the vault the first time. A vault that
@@ -238,14 +247,20 @@ impl ObsState {
     pub fn set(&self, settings: ObsSettings) -> Result<ObsSettingsView, String> {
         settings.endpoint()?;
         let file = self.file.as_ref().map_err(Clone::clone)?;
-        {
+        let switched_off = {
             let _guard = self
                 .lock
                 .lock()
                 .map_err(|_| "OBS settings lock is unavailable".to_string())?;
-            if file.load()? != settings {
+            let previous = file.load()?;
+            if previous != settings {
                 file.save(&settings)?;
             }
+            previous.enabled && !settings.enabled
+        };
+        // Running services keep their connection settings: tell them to stop.
+        if switched_off && let Some(disable) = self.disabler.get() {
+            disable();
         }
         Ok(ObsSettingsView {
             settings,

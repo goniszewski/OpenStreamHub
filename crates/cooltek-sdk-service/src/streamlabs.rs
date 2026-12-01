@@ -46,7 +46,10 @@ use serde_json::{Value, json};
 use std::{
     fmt,
     io::BufRead,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -59,6 +62,15 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_TOKEN_BYTES: usize = 256;
 /// Largest resource id or object id accepted from Streamlabs (and sent back).
 pub const MAX_RESOURCE_BYTES: usize = 512;
+/// The answer to an action run after the app turned Streamlabs off while the run lives.
+pub const STREAMLABS_DISABLED: &str = "Streamlabs was turned off in OpenStreamHub while this run was active; no action was taken (start the profile again to use Streamlabs)";
+
+/// The `streamlabs_disable` control request: the app's way to stop a running
+/// service from contacting Streamlabs once the user turned it off.
+pub fn disable_request() -> Value {
+    json!({"type": "streamlabs_disable"})
+}
+
 /// `action_unavailable` reason for a Streamlabs action in a run without a
 /// Streamlabs endpoint and token.
 pub const STREAMLABS_UNAVAILABLE: &str = "Streamlabs is not configured for this run (turn on Streamlabs in OpenStreamHub Settings and enter its API token, or pass --streamlabs-endpoint with --streamlabs-token-stdin); no action was taken";
@@ -227,6 +239,8 @@ pub struct StreamlabsClient {
     token: StreamlabsToken,
     timeout: Duration,
     cancellation: Option<Arc<AtomicBool>>,
+    /// Set by `streamlabs_disable`; shared by every clone and checked before each connection.
+    disabled: Arc<AtomicBool>,
 }
 
 impl StreamlabsClient {
@@ -237,7 +251,19 @@ impl StreamlabsClient {
             token,
             timeout: DEFAULT_TIMEOUT,
             cancellation: None,
+            disabled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Stops this run (and every clone of the client) from connecting to
+    /// Streamlabs again: the app turned Streamlabs off while it lives.
+    pub fn disable(&self) {
+        self.disabled.store(true, Ordering::Release);
+    }
+
+    /// Whether [`StreamlabsClient::disable`] was called.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled.load(Ordering::Acquire)
     }
 
     /// Shortens the per-action deadline; it never exceeds [`DEFAULT_TIMEOUT`].
@@ -276,6 +302,9 @@ impl StreamlabsClient {
         &self,
         script: impl FnOnce(&mut Session<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
+        if self.is_disabled() {
+            return Err(STREAMLABS_DISABLED.into());
+        }
         let deadline = Instant::now() + self.timeout;
         let mut connection = Connection::open(
             SERVICE,
@@ -945,6 +974,16 @@ mod tests {
 
     const TOKEN: &str = "s3cret-token-0123456789abcdef";
     const FAST: Duration = Duration::from_millis(600);
+
+    #[test]
+    fn a_disabled_client_never_connects_and_every_clone_is_disabled() {
+        let streamlabs = client(StreamlabsEndpoint::new("127.0.0.1", 1).unwrap());
+        let clone = streamlabs.clone();
+        streamlabs.disable();
+        assert!(clone.is_disabled());
+        let error = clone.run(&Action::StreamlabsRecord).unwrap_err();
+        assert_eq!(error, STREAMLABS_DISABLED);
+    }
 
     fn client(endpoint: StreamlabsEndpoint) -> StreamlabsClient {
         StreamlabsClient::new(endpoint, StreamlabsToken::new(TOKEN.into()).unwrap())

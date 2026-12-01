@@ -573,6 +573,10 @@ struct ServiceHandle {
     /// renewed token reaches only runs of that user under that client id.
     twitch_user: Option<String>,
     twitch_client_id: Option<String>,
+    /// Whether this run was started with an OBS or a Streamlabs connection, so
+    /// switching either off in Settings can stop it (`obs_disable`, `streamlabs_disable`).
+    obs: bool,
+    streamlabs: bool,
 }
 
 /// This app's end of a running service's control channel: its stdin pipe, which stays open until the child is
@@ -1076,6 +1080,37 @@ impl Services {
             .count()
     }
 
+    /// Tells every running service started with OBS to connect to it no more
+    /// (`obs_disable`), because OBS was switched off in Settings.
+    pub fn disable_obs(&self) -> usize {
+        self.disable_where(|handle| handle.obs, cooltek_sdk_service::obs::disable_request())
+    }
+
+    /// Like [`Services::disable_obs`], for Streamlabs (`streamlabs_disable`).
+    pub fn disable_streamlabs(&self) -> usize {
+        self.disable_where(
+            |handle| handle.streamlabs,
+            cooltek_sdk_service::streamlabs::disable_request(),
+        )
+    }
+
+    fn disable_where(
+        &self,
+        started_with: impl Fn(&ServiceHandle) -> bool,
+        request: serde_json::Value,
+    ) -> usize {
+        let pipes: Vec<Arc<ControlPipe>> = self
+            .lock()
+            .values()
+            .filter(|handle| !handle.finished() && started_with(handle))
+            .map(|handle| Arc::clone(&handle.control))
+            .collect();
+        pipes
+            .iter()
+            .filter(|pipe| pipe.request(request.clone(), CONTROL_TIMEOUT).is_ok())
+            .count()
+    }
+
     /// Ids of services whose child has not exited, sorted.
     pub fn running_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self
@@ -1246,6 +1281,8 @@ impl Services {
                 control,
                 twitch_user: None,
                 twitch_client_id: None,
+                obs: false,
+                streamlabs: false,
             },
         );
         Ok(service_id)
@@ -1651,11 +1688,13 @@ pub fn start_service(
         emit,
     )?;
     services.attach_plugins(&started, used, plugin_host);
-    if let Some(twitch) = &request.twitch
-        && let Some(handle) = services.lock().get_mut(&started)
-    {
-        handle.twitch_user = Some(twitch.user_id.clone());
-        handle.twitch_client_id = Some(twitch.client_id.to_string());
+    if let Some(handle) = services.lock().get_mut(&started) {
+        handle.obs = request.obs.is_some();
+        handle.streamlabs = request.streamlabs.is_some();
+        if let Some(twitch) = &request.twitch {
+            handle.twitch_user = Some(twitch.user_id.clone());
+            handle.twitch_client_id = Some(twitch.client_id.to_string());
+        }
     }
     Ok(started)
 }

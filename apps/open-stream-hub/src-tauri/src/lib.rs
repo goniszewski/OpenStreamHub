@@ -2587,6 +2587,14 @@ pub fn run() {
                     .services
                     .push_twitch_token(user_id, client_id, token);
             }));
+            let obs_off = app.handle().clone();
+            state.obs.set_disabler(Box::new(move || {
+                obs_off.state::<AppState>().services.disable_obs();
+            }));
+            let streamlabs_off = app.handle().clone();
+            state.streamlabs.set_disabler(Box::new(move || {
+                streamlabs_off.state::<AppState>().services.disable_streamlabs();
+            }));
             let disabler = app.handle().clone();
             state.twitch.set_disabler(Box::new(move || {
                 disabler.state::<AppState>().services.disable_twitch();

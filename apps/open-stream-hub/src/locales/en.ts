@@ -801,7 +801,7 @@ export const en = {
   'settings.twitch.dialog.text': 'The text of every chat message leaves this Mac and appears in your channel\'s public chat. A profile with a Twitch message asks for confirmation before it runs, and an imported one runs as a dry run until you allow it.',
   'settings.twitch.dialog.cancel': 'Keep Twitch off',
   'settings.twitch.dialog.enable': 'Turn Twitch on',
-  'settings.twitch.applies': 'Turning Twitch on, signing in or a new Client ID applies the next time a profile starts. Running profiles keep the sign-in they started with, which the app renews for them; signing out ends it on Twitch, so their next message fails.',
+  'settings.twitch.applies': 'Turning Twitch on, signing in or a new Client ID applies the next time a profile starts. Running profiles keep the sign-in they started with, which the app renews for them; turning Twitch off or signing out stops them from sending anything more, so their next message fails.',
   'settings.twitch.desktopOnly': 'Twitch needs the desktop app.',
   'settings.twitch.dismiss': 'Dismiss Twitch settings error',
 

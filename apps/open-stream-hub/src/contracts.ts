@@ -394,7 +394,7 @@ export interface TwitchConnectionView { state: TwitchConnectionState; message: s
 // The twitch_sign_in_start reply: what the user must do at the verification URL with the code.
 export interface TwitchSignInView { user_code: string; verification_uri: string; expires_in: number; interval: number }
 // The twitch_sign_in_poll reply: 'done' also means the tokens were stored in the Keychain. Never the tokens.
-export type TwitchSignInStatus = 'pending' | 'slow_down' | 'denied' | 'expired' | 'done';
+export type TwitchSignInStatus = 'pending' | 'slow_down' | 'denied' | 'expired' | 'cancelled' | 'done';
 export interface TwitchSignInPollView { status: TwitchSignInStatus; expires_in: number | null }
 // The twitch_categories reply: category (game) names matching the query, exact names for twitch_set_stream_info.
 // The OBS listings (obs_catalog, obs_source_filters, obs_scene_sources): what the editor pickers

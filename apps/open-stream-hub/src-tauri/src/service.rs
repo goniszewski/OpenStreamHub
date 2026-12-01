@@ -569,6 +569,10 @@ struct ServiceHandle {
     emit: Emit,
     join: Option<JoinHandle<()>>,
     control: Arc<ControlPipe>,
+    /// The Twitch user and OAuth client this run was started with, so a
+    /// renewed token reaches only runs of that user under that client id.
+    twitch_user: Option<String>,
+    twitch_client_id: Option<String>,
 }
 
 /// This app's end of a running service's control channel: its stdin pipe, which stays open until the child is
@@ -979,7 +983,7 @@ impl Services {
         if value.to_string().len() > IN_PLACE_PROFILE_MAX {
             return Err("the profile is too large to hand over in place".into());
         }
-        let (pipe, plugins, execute) = {
+        let (pipe, plugins, execute, twitch) = {
             let services = self.lock();
             let handle = services
                 .get(service_id)
@@ -989,8 +993,16 @@ impl Services {
                 Arc::clone(&handle.control),
                 Arc::clone(&handle.plugins),
                 Arc::clone(&handle.execute),
+                handle.twitch_user.is_some(),
             )
         };
+        // A run started without a Twitch sign-in reports Twitch messages as unavailable; it takes such a profile by
+        // restarting, which reads the current sign-in.
+        if !twitch && crate::twitch::uses_twitch(profile) {
+            return Err(
+                "the profile now sends Twitch messages, which this run was not started for".into(),
+            );
+        }
         let used = crate::plugins::plugins_used(profile);
         // A run started without the plugin host cannot run plugin actions; it takes such a profile by restarting.
         if !used.is_empty()
@@ -1007,6 +1019,61 @@ impl Services {
         )?;
         self.update_usage(service_id, &plugins, &execute, |run| run.used = used);
         Ok(())
+    }
+
+    /// Hands a renewed Twitch access token to every running service started
+    /// signed in as `user_id` under the OAuth client `client_id`, over its
+    /// control channel (`twitch_token`). A run
+    /// that does not take it keeps its old token, and its next press fails with
+    /// the sign-in error. The token is never logged or emitted.
+    pub fn push_twitch_token(
+        &self,
+        user_id: &str,
+        client_id: &str,
+        token: &cooltek_sdk_service::twitch::TwitchToken,
+    ) -> usize {
+        let pipes: Vec<Arc<ControlPipe>> = self
+            .lock()
+            .values()
+            .filter(|handle| {
+                !handle.finished()
+                    && handle.twitch_user.as_deref() == Some(user_id)
+                    && handle.twitch_client_id.as_deref() == Some(client_id)
+            })
+            .map(|handle| Arc::clone(&handle.control))
+            .collect();
+        pipes
+            .iter()
+            .filter(|pipe| {
+                pipe.request(
+                    cooltek_sdk_service::twitch::token_push_request(token),
+                    CONTROL_TIMEOUT,
+                )
+                .is_ok()
+            })
+            .count()
+    }
+
+    /// Tells every running service that was started with Twitch to send
+    /// nothing more (`twitch_disable`), because Twitch was turned off or
+    /// signed out. The count is the services that acknowledged it.
+    pub fn disable_twitch(&self) -> usize {
+        let pipes: Vec<Arc<ControlPipe>> = self
+            .lock()
+            .values()
+            .filter(|handle| !handle.finished() && handle.twitch_user.is_some())
+            .map(|handle| Arc::clone(&handle.control))
+            .collect();
+        pipes
+            .iter()
+            .filter(|pipe| {
+                pipe.request(
+                    cooltek_sdk_service::twitch::disable_request(),
+                    CONTROL_TIMEOUT,
+                )
+                .is_ok()
+            })
+            .count()
     }
 
     /// Ids of services whose child has not exited, sorted.
@@ -1177,6 +1244,8 @@ impl Services {
                 emit,
                 join: Some(join),
                 control,
+                twitch_user: None,
+                twitch_client_id: None,
             },
         );
         Ok(service_id)
@@ -1582,6 +1651,12 @@ pub fn start_service(
         emit,
     )?;
     services.attach_plugins(&started, used, plugin_host);
+    if let Some(twitch) = &request.twitch
+        && let Some(handle) = services.lock().get_mut(&started)
+    {
+        handle.twitch_user = Some(twitch.user_id.clone());
+        handle.twitch_client_id = Some(twitch.client_id.to_string());
+    }
     Ok(started)
 }
 
@@ -2711,6 +2786,9 @@ mod tests {
             "streamlabs",
             "streamlabs_endpoint",
             "streamlabs_token",
+            "twitch",
+            "twitch_token",
+            "access_token",
         ] {
             request[field] = serde_json::json!({"endpoint":"192.168.1.2:4455"});
             let error = serde_json::from_value::<StartRequest>(request.clone()).unwrap_err();

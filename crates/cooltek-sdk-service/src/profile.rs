@@ -2134,6 +2134,8 @@ impl Action {
     pub const MAX_OBS_SCENE_BYTES: usize = Self::MAX_OBS_NAME_BYTES;
     /// Maximum `twitch_chat_message` message length in characters (Twitch's own limit).
     pub const MAX_TWITCH_MESSAGE_CHARS: usize = 500;
+    /// Maximum `twitch_chat_message` message length in UTF-8 bytes (500 four-byte characters).
+    pub const MAX_TWITCH_MESSAGE_BYTES: usize = 2000;
     /// Maximum `twitch_set_stream_info` title length in characters (Twitch's own limit).
     pub const MAX_TWITCH_TITLE_CHARS: usize = 140;
     /// Maximum `twitch_create_stream_marker` description length in characters (Twitch's own limit).
@@ -2587,12 +2589,25 @@ impl Action {
                     _ => Ok(()),
                 }
             }
-            Self::TwitchChatMessage { message } => validate_twitch_text(
-                "twitch_chat_message",
-                "message",
-                message,
-                Self::MAX_TWITCH_MESSAGE_CHARS,
-            ),
+            Self::TwitchChatMessage { message } => {
+                if message.len() > Self::MAX_TWITCH_MESSAGE_BYTES {
+                    return Err(format!(
+                        "twitch_chat_message message must be at most {} bytes",
+                        Self::MAX_TWITCH_MESSAGE_BYTES
+                    ));
+                }
+                if message.trim() != message {
+                    return Err(
+                        "twitch_chat_message message must not start or end with whitespace".into(),
+                    );
+                }
+                validate_twitch_text(
+                    "twitch_chat_message",
+                    "message",
+                    message,
+                    Self::MAX_TWITCH_MESSAGE_CHARS,
+                )
+            }
             Self::TwitchEmoteMode { .. }
             | Self::TwitchSubscriberMode { .. }
             | Self::TwitchShieldMode { .. }

@@ -90,6 +90,8 @@
     "allow-twitch-sign-in-start",
     "allow-twitch-sign-in-poll",
     "allow-twitch-categories",
+    "allow-twitch-cancel-sign-in",
+    "allow-twitch-sign-out",
     "allow-switch-session-profile",
     "allow-session-profile",
     "allow-apply-saved-profile",

@@ -200,6 +200,15 @@ describe('summarizeRecord', () => {
     expect(at({ type: 'streamlabs_stream', confirm: 'press_twice' })).toContain('Streamlabs stream toggle (press twice)');
     expect(at({ type: 'streamlabs_transition' })).toContain('Streamlabs studio transition');
   });
+  it('logs a Twitch chat message by its length only', () => {
+    const at = (action: unknown) => summarizeRecord({ type: 'action_executed', event, action }, 1)!.text;
+    expect(at({ type: 'twitch_chat_message', message_chars: 14 })).toContain('Twitch chat message (14 characters)');
+    const old = at({ type: 'twitch_chat_message', message: 'Secret giveaway' });
+    expect(old).toContain('Twitch chat message (15 characters)');
+    expect(old).not.toContain('Secret');
+    expect(at({ type: 'multi_action', actions: [{ type: 'obs_scene', scene_chars: 4 }, { type: 'twitch_chat_message', message_chars: 3 }] }))
+      .toContain('multi-action [OBS scene (4 characters), Twitch chat message (3 characters)]');
+  });
   it('logs only the length of an OBS scene name, from redacted (scene_chars) and old (scene) records alike', () => {
     const at = (action: unknown) => summarizeRecord({ type: 'action_executed', event, action }, 1)!.text;
     const long = 'Interview guest cam with a very long name';

@@ -109,6 +109,16 @@ describe('scope filtering', () => {
   });
 });
 
+describe('the Twitch entry', () => {
+  it('is one entry, offered on keys and as a sequence step, never on a fader', () => {
+    expect(types(searchPickerEntries('twitch', entriesForScope('binding')))).toEqual(['twitch']);
+    expect(types(searchPickerEntries('chat', entriesForScope('step')))).toContain('twitch');
+    expect(types(searchPickerEntries('twitch', entriesForScope('branch')))).toEqual(['twitch']);
+    expect(types(entriesForScope('binding-fader'))).not.toContain('twitch');
+    expect(defaultBindingAction('twitch')).toEqual({ type: 'twitch_clear_chat' });
+  });
+});
+
 describe('search', () => {
   const binding = entriesForScope('binding');
 

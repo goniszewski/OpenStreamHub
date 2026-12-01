@@ -7,7 +7,7 @@ import {
   namedKeys, obsNameIssue, obsOperationLabels, obsOutputOpLabels, obsReplayBufferOpLabels, obsRecordOpLabels, obsSceneIssue, obsSwitchOpLabels,
   profileDirectionLabels, stepActionTypes, streamlabsAudioMode, streamlabsNameIssue, streamlabsOperationLabels, streamlabsVisibilityOpLabels,
   switchObsOperation, switchStreamlabsOperation, textIssue, timerDuration, timerLabelIssue, timerSeconds,
-  timerSoundLabels, urlIssue,
+  timerSoundLabels, urlIssue, twitchMessageChars, twitchMessageIssue,
 } from './action-model';
 import { maxTwitchFollowerMinutes, maxTwitchMarkerChars, maxTwitchMessageChars, maxTwitchSlowSeconds, maxTwitchTitleChars, minTwitchSlowSeconds, switchTwitchOperation, twitchAdLengths, twitchCategoryIssue, twitchMarkerIssue, twitchModeOpLabels, twitchOperationLabels, twitchTextIssue } from './action-model';
 import { actionLabel } from './ui-model';
@@ -263,6 +263,34 @@ describe('action contract', () => {
     expect(keyLabel('page_up')).toBe('Page Up');
     expect(keyLabel(' ')).toBe('Space');
     expect(keyLabel('q')).toBe('Q');
+  });
+});
+
+describe('twitch chat message', () => {
+  it('agrees with the shared fixture and the Rust rules', () => {
+    type Loose = { type?: string; message?: unknown; [key: string]: unknown };
+    const strictlyValid = (action: Loose) => Object.keys(action).every(key => key === 'type' || key === 'message')
+      && typeof action.message === 'string' && twitchMessageIssue(action.message) === null;
+    const valid = (fixture.valid as Loose[]).filter(action => action.type === 'twitch_chat_message');
+    expect(valid.length).toBeGreaterThan(1);
+    for (const action of valid) expect(strictlyValid(action), JSON.stringify(action)).toBe(true);
+    const invalid = (fixture.invalid as Loose[]).filter(action => action.type === 'twitch_chat_message');
+    expect(invalid.length).toBeGreaterThan(5);
+    for (const action of invalid) expect(strictlyValid(action), JSON.stringify(action)).toBe(false);
+    // As a step of a sequence it is valid in the fixture.
+    expect((fixture.valid as { type: string; actions?: Loose[] }[]).some(action => action.type === 'multi_action' && action.actions?.some(step => String(step.type ?? '').startsWith('twitch_')))).toBe(true);
+  });
+  it('counts characters as Twitch does and bounds bytes', () => {
+    expect(maxTwitchMessageChars).toBe(500);
+    expect(twitchMessageChars('😀ż')).toBe(2);
+    expect(twitchMessageIssue('😀'.repeat(500))).toBeNull();
+    expect(twitchMessageIssue('ż'.repeat(500))).toBeNull();
+    expect(twitchMessageIssue('x'.repeat(501))).toMatch(/500 characters/);
+    for (const message of ['', '   ', ' padded', 'padded ', 'two\nlines', 'tab\there', 'bell\u0007', 'zero\u200bwidth', 'bidi\u202eflip']) {
+      expect(twitchMessageIssue(message), JSON.stringify(message)).not.toBeNull();
+    }
+    for (const message of ['Be right back!', 'Zażółć "gęślą" 🎥 <b>&amp;', 'x']) expect(twitchMessageIssue(message), message).toBeNull();
+    expect(actionLabel({ type: 'twitch_chat_message', message: 'Starting in five minutes, grab a drink' })).toBe('Twitch chat message (38 characters)');
   });
 });
 
@@ -619,7 +647,7 @@ describe('twitch actions', () => {
     const allowed = [...spec.required, ...(spec.optional ?? [])];
     if (Object.keys(action).some(key => !allowed.includes(key)) || spec.required.some(key => !(key in action))) return false;
     if ('op' in action && !Object.keys(twitchModeOpLabels).includes(String(action.op))) return false;
-    if (action.type === 'twitch_chat_message' && twitchTextIssue(String(action.message), maxTwitchMessageChars, 'empty') !== null) return false;
+    if (action.type === 'twitch_chat_message' && twitchMessageIssue(String(action.message), 'empty') !== null) return false;
     if (action.type === 'twitch_followers_mode' && !(Number.isInteger(action.duration_minutes) && (action.duration_minutes as number) >= 0 && (action.duration_minutes as number) <= maxTwitchFollowerMinutes)) return false;
     if (action.type === 'twitch_slow_mode' && !(Number.isInteger(action.duration_seconds) && (action.duration_seconds as number) >= minTwitchSlowSeconds && (action.duration_seconds as number) <= maxTwitchSlowSeconds)) return false;
     if (action.type === 'twitch_play_ad' && !twitchAdLengths.includes(Number(action.length_seconds))) return false;

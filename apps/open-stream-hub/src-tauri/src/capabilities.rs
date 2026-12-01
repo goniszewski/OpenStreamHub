@@ -684,6 +684,19 @@ mod tests {
     }
 
     #[test]
+    fn a_new_twitch_message_is_an_addition() {
+        let message = |text: &str| {
+            profile(vec![Action::TwitchChatMessage {
+                message: text.into(),
+            }])
+        };
+        let held = message("Be right back");
+        assert!(!adds_capabilities(&held, &held));
+        assert!(adds_capabilities(&held, &message("Something else")));
+        assert!(adds_capabilities(&profile(vec![]), &held));
+    }
+
+    #[test]
     fn a_profile_key_direction_is_part_of_the_item() {
         let held = profile(vec![Action::Profile {
             direction: ProfileDirection::Next,

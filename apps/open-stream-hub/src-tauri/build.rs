@@ -83,6 +83,8 @@ fn main() {
             "twitch_sign_in_start",
             "twitch_sign_in_poll",
             "twitch_categories",
+            "twitch_cancel_sign_in",
+            "twitch_sign_out",
             "switch_session_profile",
             "session_profile",
             "apply_saved_profile",

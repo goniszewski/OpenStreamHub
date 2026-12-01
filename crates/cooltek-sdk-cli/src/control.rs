@@ -58,6 +58,9 @@
 //! - On the dial, `page` names the dial function (`"function:2"`, or `"dial"` for a profile without dial functions),
 //!   `slot` is 0, and the picture is a 240×240 baseline JPEG of at most 40 KiB, shown instead of the dial's own face
 //!   while that function is current.
+//! - `{"id":13,"type":"twitch_disable"}` stops a run started with Twitch from sending anything more to Twitch (the app turned Twitch off or signed out); later `twitch_*` actions fail without any request.
+//! - `{"id":12,"type":"twitch_token","access_token":"<token>"}` replaces the access token of a run started with
+//!   `--twitch-token-stdin`, after the supervisor (the only one that refreshes) renewed it. The token is never echoed.
 //!
 //! A line that is not a valid request is answered with `ok: false` and no `id`. End of stdin still ends the run.
 
@@ -96,6 +99,8 @@ pub struct Hooks {
     /// The keys plugins draw, for `plugin_image` and `plugin_image_clear`: a keypad run that draws its pages, or a dial
     /// run that draws its screen.
     pub plugin_images: Option<crate::plugin_image::PluginKeys>,
+    /// The run's Twitch client, whose access token `twitch_token` replaces.
+    pub twitch: Option<cooltek_sdk_service::twitch::TwitchClient>,
     /// The key report length, read from the module's descriptor with the first key image only.
     #[doc(hidden)]
     pub key_report_length: OnceLock<usize>,
@@ -159,6 +164,10 @@ enum Request {
         #[serde(default)]
         plugin: Option<String>,
     },
+    TwitchToken {
+        access_token: String,
+    },
+    TwitchDisable,
     PluginResult {
         request: u64,
         ok: bool,
@@ -306,6 +315,20 @@ pub fn answer<T: ReportTransport + ?Sized>(
             }
             None => Err("this run has no plugin host".to_string()),
         },
+        // The token is never echoed, in the answer or an error.
+        (Request::TwitchToken { access_token }, _) => match &hooks.twitch {
+            Some(twitch) => cooltek_sdk_service::twitch::TwitchToken::new(access_token)
+                .and_then(|token| twitch.set_access_token(token))
+                .map(|()| json!({})),
+            None => Err("this run has no Twitch sign-in".to_string()),
+        },
+        (Request::TwitchDisable, _) => match &hooks.twitch {
+            Some(twitch) => {
+                twitch.disable();
+                Ok(json!({}))
+            }
+            None => Err("this run has no Twitch sign-in".to_string()),
+        },
         (_, None) => Err("this module has no per-LED lighting".to_string()),
         (
             Request::LedLook {
@@ -452,6 +475,55 @@ mod tests {
             writes: RefCell::new(Vec::new()),
             features: RefCell::new(Vec::new()),
         }
+    }
+
+    #[test]
+    fn a_twitch_token_replaces_the_runs_token_and_is_never_echoed() {
+        use cooltek_sdk_service::twitch::{TwitchClient, TwitchClientId, TwitchToken};
+        let client = TwitchClient::new(
+            TwitchClientId::new("abcdefghijklmnopqrstuvwxyz0123".into()).unwrap(),
+            TwitchToken::new("old0token".into()).unwrap(),
+            TwitchToken::new("oldr3fresh".into()).unwrap(),
+        );
+        let hooks = Hooks {
+            twitch: Some(client),
+            ..Hooks::default()
+        };
+        let line = r#"{"id":4,"type":"twitch_token","access_token":"new0s3cret"}"#;
+        let result = answer(&fake(), None, &hooks, line);
+        assert_eq!(result, json!({"type":"control_result","id":4,"ok":true}));
+        let bad = answer(
+            &fake(),
+            None,
+            &hooks,
+            r#"{"id":5,"type":"twitch_token","access_token":"has space s3cret"}"#,
+        );
+        assert_eq!(bad["ok"], false);
+        assert!(!bad.to_string().contains("s3cret"), "{bad}");
+        let without = answer(&fake(), None, &Hooks::default(), line);
+        assert_eq!(without["ok"], false);
+        assert!(!without.to_string().contains("s3cret"));
+    }
+
+    #[test]
+    fn a_twitch_disable_stops_the_runs_client_from_sending() {
+        use cooltek_sdk_service::twitch::{TwitchClient, TwitchClientId, TwitchToken};
+        let client = TwitchClient::new(
+            TwitchClientId::new("abcdefghijklmnopqrstuvwxyz0123".into()).unwrap(),
+            TwitchToken::new("old0token".into()).unwrap(),
+            TwitchToken::new("oldr3fresh".into()).unwrap(),
+        );
+        let hooks = Hooks {
+            twitch: Some(client.clone()),
+            ..Hooks::default()
+        };
+        assert!(!client.is_disabled());
+        let line = r#"{"id":6,"type":"twitch_disable"}"#;
+        let result = answer(&fake(), None, &hooks, line);
+        assert_eq!(result, json!({"type":"control_result","id":6,"ok":true}));
+        assert!(client.is_disabled());
+        let without = answer(&fake(), None, &Hooks::default(), line);
+        assert_eq!(without["ok"], false);
     }
 
     #[test]

@@ -656,6 +656,37 @@ fn replay_reports_streamlabs_actions_as_unavailable_and_logs_only_name_lengths()
 }
 
 #[test]
+fn replay_reports_twitch_messages_as_unavailable_and_logs_only_their_length() {
+    let profile =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/profiles/twitch-chat.json");
+    let output = run(&[
+        "replay",
+        "--profile",
+        profile.to_str().unwrap(),
+        fixture("m003k-synthetic.jsonl").to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let records = output_records(&output);
+    let planned = planned_actions(&records);
+    for expected in [
+        json!({"type":"twitch_chat_message","message_chars":14}),
+        json!({"type":"multi_action","actions":[
+            {"type":"obs_scene","scene_chars":13},
+            {"type":"twitch_chat_message","message_chars":24},
+        ]}),
+    ] {
+        assert!(planned.contains(&expected), "{expected} not in {planned:?}");
+    }
+    let end = records.last().unwrap();
+    assert_eq!(end["unavailable_action_count"], 2);
+    assert_eq!(end["failed_action_count"], 0);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for text in ["Be right back", "five minutes"] {
+        assert!(!stdout.contains(text), "{text} was logged: {stdout}");
+    }
+}
+
+#[test]
 fn replay_plans_media_actions_without_executing_them() {
     let profile = TempFile::new(
         &json!({

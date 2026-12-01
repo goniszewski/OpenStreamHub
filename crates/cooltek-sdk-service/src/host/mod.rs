@@ -25,7 +25,7 @@ use crate::{
     obs::{OBS_UNAVAILABLE, ObsClient},
     plugin::{PLUGIN_UNAVAILABLE, PluginBridge},
     streamlabs::{STREAMLABS_UNAVAILABLE, StreamlabsClient},
-    twitch::{TWITCH_UNAVAILABLE, TwitchClient},
+    twitch::{TWITCH_DISABLED, TWITCH_UNAVAILABLE, TwitchClient},
 };
 use process::{ProcessRequest, ProcessRunner, Sleeper, SystemSleeper};
 use std::{
@@ -587,10 +587,11 @@ impl<H: Host> HostDispatcher<H> {
         deadline: Option<std::time::Instant>,
     ) -> Result<(), String> {
         if matches!(action, Action::TwitchOpenLastClip) {
-            let url = self
-                .twitch
-                .as_ref()
-                .ok_or(TWITCH_UNAVAILABLE)?
+            let twitch = self.twitch.as_ref().ok_or(TWITCH_UNAVAILABLE)?;
+            if twitch.is_disabled() {
+                return Err(TWITCH_DISABLED.into());
+            }
+            let url = twitch
                 .last_clip_url()
                 .ok_or("no clip was created in this run yet; nothing was opened")?;
             return self.host.open_url(&mut self.process, &url);

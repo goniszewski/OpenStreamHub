@@ -135,8 +135,8 @@ export default function App() {
   const [obsSettings] = useState(() => new ObsSettingsStore((command, args) => invoke(command, args), desktop));
   const [streamlabsSettings] = useState(() => new StreamlabsSettingsStore((command, args) => invoke(command, args), desktop));
   const [obsCatalog] = useState(() => new ObsCatalogStore((command, args) => invoke(command, args), desktop));
-  const [streamlabsCatalog] = useState(() => new StreamlabsCatalogStore((command, args) => invoke(command, args), desktop));
   const [twitchSettings] = useState(() => new TwitchSettingsStore((command, args) => invoke(command, args), desktop));
+  const [streamlabsCatalog] = useState(() => new StreamlabsCatalogStore((command, args) => invoke(command, args), desktop));
   const [twitchCatalog] = useState(() => new TwitchCatalogStore((command, args) => invoke(command, args), desktop));
   // The lighting the Lighting page applies, kept per unit: the rig lights its
   // art with it, and a module that appears again (a replug, or the first

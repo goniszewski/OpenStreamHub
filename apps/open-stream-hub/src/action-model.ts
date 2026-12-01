@@ -493,6 +493,20 @@ export function obsMissingWarning(value: string, list: ObsNameList | null, what:
   return `${service} does not list this ${what} right now. Refresh the ${service} lists, or check the exact spelling.`;
 }
 
+// Mirrors the twitch_chat_message checks in profile.rs: 1-500 characters counted as code points (as Twitch counts),
+// at most 2000 bytes, no leading or trailing whitespace, no control characters at all and none of the invisible ones.
+export const maxTwitchMessageBytes = 2000;
+export const twitchMessageChars = (message: string) => Array.from(message).length;
+export function twitchMessageIssue(message: string, empty = 'Enter the message to send.'): string | null {
+  if (!message.trim()) return empty;
+  if (twitchMessageChars(message) > maxTwitchMessageChars) return `Use at most ${maxTwitchMessageChars} characters.`;
+  if (utf8.encode(message).length > maxTwitchMessageBytes) return `Use at most ${maxTwitchMessageBytes} bytes.`;
+  if (message.trim() !== message) return 'Remove spaces at the start or end.';
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(message)) return 'Use one line without tabs or control characters.';
+  if (invisibleTextCharacter.test(message)) return 'Remove invisible characters (zero-width spaces, direction marks, line or paragraph separators).';
+  return null;
+}
+
 export function textIssue(text: string): string | null {
   if (!text) return 'Enter the text to paste.';
   if (utf8.encode(text).length > maxTextBytes) return `Use at most ${maxTextBytes} bytes.`;

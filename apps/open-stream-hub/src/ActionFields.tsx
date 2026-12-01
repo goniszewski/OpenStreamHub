@@ -34,7 +34,7 @@ import {
   streamlabsVisibilityOpLabels, switchObsOperation, switchStreamlabsOperation, systemLabels, terminalAppLabels, terminalCommandIssue, terminalDirectoryIssue, maxTerminalCommandBytes, maxRunProgramArgs, programArgIssue, programArgsIssue, programDashHint, programPathIssue, programVariableIssue, textIssue, timerLabelIssue, timerSeconds,
   timerSoundLabels, urlIssue, defaultStreamlabsAudioOp,
   maxTwitchCategoryBytes, maxTwitchFollowerMinutes, maxTwitchMarkerChars, maxTwitchMessageChars, maxTwitchSlowSeconds, maxTwitchTitleChars, minTwitchSlowSeconds, twitchAdLengths,
-  twitchCategoryIssue, twitchMarkerIssue, twitchModeOpLabels, twitchOperationLabels, twitchTextIssue, switchTwitchOperation,
+  twitchCategoryIssue, twitchMarkerIssue, twitchMessageIssue, twitchModeOpLabels, twitchOperationLabels, twitchTextIssue, switchTwitchOperation,
 } from './action-model';
 import type { TwitchCatalogView } from './twitch-catalog';
 import { twitchConnectionLabels } from './twitch-settings';
@@ -825,10 +825,6 @@ export function StreamlabsConnection({ onSetUp, catalog }: { onSetUp?: () => voi
   </div>;
 }
 
-// The one Streamlabs editor for the seven streamlabs_* actions, shaped like ObsFields: an
-// Operation select (keeping the scene and source names both operations share) and the chosen
-// operation's fields. The name fields are comboboxes while catalog holds Streamlabs' matching list
-// and plain inputs otherwise, as in ObsFields. The status shows once per editor: here for a
 // top-level action, and once for a multi-action or if / else with Streamlabs steps.
 export function StreamlabsFields({ action, prefix, onChange, onSetUp, catalog }: {
   action: StreamlabsStepAction; prefix: string; onChange(action: StepAction, field?: string): void; onSetUp?: () => void; catalog?: StreamlabsCatalogView;
@@ -923,6 +919,9 @@ export function StreamlabsFields({ action, prefix, onChange, onSetUp, catalog }:
 
 // The one Twitch connection status, shown once per editor like ObsConnection and StreamlabsConnection. The Refresh
 // press asks Twitch again (the connection status and the category list behind the category field).
+
+// The one Twitch connection status, shown once per editor like ObsConnection and StreamlabsConnection. The Refresh
+// press asks Twitch again (the connection status and the category list behind the category field).
 export function TwitchConnection({ onSetUp, twitch }: { onSetUp?: () => void; twitch?: TwitchCatalogView }) {
   const t = useT();
   return <div className="obs-connection" role="note">
@@ -958,7 +957,7 @@ export function TwitchFields({ action, prefix, onChange, onSetUp, twitch }: {
   let fields: ReactNode;
   switch (action.type) {
     case 'twitch_chat_message': {
-      const issue = twitchTextIssue(action.message, maxTwitchMessageChars, t('actions.twitch.messageEmpty'));
+      const issue = twitchMessageIssue(action.message, t('actions.twitch.messageEmpty'));
       fields = <>
         <label htmlFor={id('twitch-message')}>{t('actions.twitch.message')}</label>
         <textarea id={id('twitch-message')} rows={3} value={action.message} aria-invalid={!!issue} aria-describedby={issue ? id('twitch-message-error') : undefined}

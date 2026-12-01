@@ -302,8 +302,8 @@ const OBS_NAME_FIELDS: &[&str] = &["scene", "source", "filter", "name", "collect
 /// Replaces user-authored action payloads wherever an action object appears
 /// (bindings, `multi_action` steps, keypad tiles, dial functions, client
 /// activity): `text` snippets, `timer` labels, `terminal_command` command lines and directories, `run_program` paths, arguments and directories, `plugin` action and plugin condition text parameters, OBS scene, source, filter,
-/// scene collection, profile and input names and Streamlabs scene, collection and
-/// source names become `<N chars>`, and `open_url` URLs keep only their origin. Long
+/// scene collection, profile and input names, Streamlabs scene, collection and
+/// source names and Twitch chat messages become `<N chars>`, and `open_url` URLs keep only their origin. Long
 /// enough raw values are also queued for the text scrub; shorter OBS names
 /// go to `short_scenes` for the whole-word scrub of profile and client text.
 fn redact_action_payloads(
@@ -357,8 +357,8 @@ fn redact_action_payloads(
                         short_scenes.push((raw.clone(), redacted.clone()));
                     }
                     // The app's default tile label shows the first 24 characters of
-                    // an OBS name, so that prefix must not survive in a label.
-                    if OBS_NAME_FIELDS.contains(&field)
+                    // an OBS name or a Twitch message, so that prefix must not survive in a label.
+                    if (OBS_NAME_FIELDS.contains(&field) || field == "message")
                         && raw.chars().count() > OBS_LABEL_PREFIX_CHARS
                     {
                         let prefix: String = raw.chars().take(OBS_LABEL_PREFIX_CHARS).collect();
@@ -1776,6 +1776,41 @@ mod tests {
         let text = bundle.value.to_string();
         for name in ["Face cam", "Interview guest", "Chroma key"] {
             assert!(!text.contains(name), "{name} survived: {text}");
+        }
+    }
+
+    #[test]
+    fn twitch_messages_are_redacted_and_scrubbed_like_snippets() {
+        let validated = validate(DiagnosticsRequest {
+            include_profile: Some(json!({ "bindings": [
+                { "action": { "type": "twitch_chat_message", "message": "Secret giveaway code 4242" } },
+                { "action": { "type": "multi_action", "actions": [
+                    { "type": "obs_scene", "scene": "Live" },
+                    { "type": "twitch_chat_message", "message": "Live now!" },
+                ] } },
+            ] })),
+            client: ClientContext {
+                activity: vec![
+                    activity_text("Failed: Secret giveaway code 4242 was dropped"),
+                    // The default tile label shows the first 24 characters.
+                    activity_text("Pressed Twitch chat “Secret giveaway code 424…”"),
+                ],
+                notes: None,
+                extra: Map::new(),
+            },
+            ..request(true, false, 0.0)
+        })
+        .unwrap();
+        let bundle = build(&validated, &mut rig(), &|_| false, &Running::default());
+        let profile = &bundle.value["profile"]["bindings"];
+        assert_eq!(
+            profile[0]["action"],
+            json!({"type":"twitch_chat_message","message":"<25 chars>"})
+        );
+        assert_eq!(profile[1]["action"]["actions"][1]["message"], "<9 chars>");
+        let text = bundle.value.to_string();
+        for message in ["Secret giveaway", "Live now!"] {
+            assert!(!text.contains(message), "{message} survived: {text}");
         }
     }
 

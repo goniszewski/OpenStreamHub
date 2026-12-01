@@ -59,8 +59,10 @@ export function TwitchSettingsPanel({ store, runner }: { store?: TwitchSettingsS
       <p id="twitch-client-id-note" className="fine-print" role="note">{twitchClientIdHelp}</p>
     </form>
     <div className="settings-actions">
-      <button type="button" className="button compact" disabled={off || savedClientId === '' || state.signingIn} onClick={() => { void store?.signInStart(); }}>{state.signIn ? 'Sign-in in progress…' : 'Sign in with Twitch'}</button>
-      <button type="button" className="button compact" disabled={off || !tokensSet} onClick={() => { void store?.forgetTokens(); }}>Forget sign-in</button>
+      {state.signIn
+        ? <button type="button" className="button compact" disabled={off} onClick={() => { void store?.cancelSignIn(); }}>Cancel sign-in</button>
+        : <button type="button" className="button compact" disabled={off || savedClientId === '' || state.signingIn} onClick={() => { void store?.signInStart(); }}>Sign in with Twitch</button>}
+      <button type="button" className="button compact" disabled={off || !tokensSet} onClick={() => { void store?.signOut(); }}>Sign out</button>
     </div>
     {state.signIn && <div className="obs-status-row" role="status">
       <p className="fine-print">Open <code>{state.signIn.verification_uri}</code> in your browser and enter the code <code>{state.signIn.user_code}</code> (it expires in about {Math.max(1, Math.round(state.signIn.expires_in / 60))} minutes). {state.signInStatus ? twitchSignInStatusLabels[state.signInStatus] : ''}</p>

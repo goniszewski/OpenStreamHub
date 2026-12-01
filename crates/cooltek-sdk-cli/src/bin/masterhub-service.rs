@@ -175,6 +175,9 @@ enum Command {
         /// OBS password and Streamlabs token lines when those are given).
         /// Never accepted as an argument or environment variable, kept only
         /// in memory, never logged. Requires --twitch-client-id.
+        /// This process never refreshes the token: with --control the
+        /// supervisor replaces it (`twitch_token`), and after a 401 the run
+        /// writes a `twitch_token_rejected` record.
         #[arg(long, requires = "twitch_client_id")]
         twitch_token_stdin: bool,
         /// End the session as Ctrl-C or SIGTERM would (hardware mode restored)
@@ -439,6 +442,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             if let Some(twitch) = &twitch {
                 details["twitch"] = twitch_details(twitch);
             }
+            // A 401 asks the supervisor for a new token; this process never refreshes.
+            let twitch = twitch.map(|twitch| {
+                let records = Mutex::new(stdout.clone());
+                twitch.with_rejected_hook(Arc::new(move || {
+                    if let Ok(mut records) = records.lock() {
+                        let record = json!({"type":cooltek_sdk_service::twitch::TOKEN_REJECTED_RECORD,"schema_version":1});
+                        let _ = io::Write::write_all(&mut *records, format!("{record}\n").as_bytes())
+                            .and_then(|()| io::Write::flush(&mut *records));
+                    }
+                }))
+            });
+            let control_twitch = twitch.clone();
             let control_out = stdout.clone();
             let plugins = plugin_host.then(|| {
                 let records = Mutex::new(stdout.clone());
@@ -516,6 +531,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     variables: Some(variables.clone()),
                     plugins: plugins.clone(),
                     plugin_images: plugin_keys.clone(),
+                    twitch: control_twitch,
                     profile: profile_slot.map(|slot| {
                         let variables = variables.clone();
                         Box::new(move |value: &serde_json::Value| {
@@ -909,7 +925,8 @@ impl Dispatcher {
 
 /// What a dry run (or a Test-mode action) reports as unavailable, as an
 /// executing run would: OBS actions without an OBS endpoint, and Streamlabs
-/// actions without a Streamlabs endpoint and token.
+/// actions without a Streamlabs endpoint and token, Twitch actions without a
+/// sign-in.
 fn preview_unavailable(
     obs: bool,
     streamlabs: bool,
@@ -1070,8 +1087,8 @@ fn replay(
         session.identity.serial_number.clone(),
     )?;
     let mut input = InputSession::new(device.module);
-    // Replay never has an OBS or Streamlabs endpoint or a plugin host: their
-    // actions are reported as unavailable.
+    // Replay never has an OBS or Streamlabs endpoint, a Twitch sign-in or a
+    // plugin host: their actions are reported as unavailable.
     let mut dispatcher = Dispatcher::Preview {
         obs: false,
         streamlabs: false,

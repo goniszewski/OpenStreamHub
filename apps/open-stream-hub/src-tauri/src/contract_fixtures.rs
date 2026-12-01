@@ -838,6 +838,41 @@ fn streamlabs_settings_payloads_match_the_shared_fixture() {
 }
 
 #[test]
+fn twitch_settings_payloads_match_the_shared_fixture() {
+    use crate::twitch::{TwitchSettings, TwitchState};
+    let directory = tempfile::tempdir().unwrap();
+    let state = TwitchState::open(Ok(directory.path()));
+    let default = state.get().unwrap();
+    let settings_args =
+        json!({ "settings": { "enabled": true, "client_id": "abcdefghijklmnopqrstuvwxyz0123" } });
+    let input: TwitchSettings =
+        serde_json::from_value(settings_args["settings"].clone()).unwrap();
+    let saved = state.set(input).unwrap();
+    // The settings argument carries no token field: one is refused.
+    assert!(
+        serde_json::from_value::<TwitchSettings>(
+            json!({"enabled":true,"client_id":"x","access_token":"t"})
+        )
+        .is_err()
+    );
+    check_or_update(
+        "twitch-settings.json",
+        &json!({
+            "twitch_settings_default": default,
+            "set_twitch_settings_args": settings_args,
+            "set_twitch_settings_result": saved,
+            "twitch_sign_in_start_example": {
+                "user_code": "ABCD-1234",
+                "verification_uri": "https://www.twitch.tv/activate",
+                "expires_in": 1799,
+                "interval": 5,
+            },
+            "twitch_sign_in_poll_example": { "status": "pending", "expires_in": null },
+        }),
+    );
+}
+
+#[test]
 fn obs_listing_payloads_match_the_shared_fixture() {
     use cooltek_sdk_service::obs::ObsCatalog;
     // The reply shapes of `obs_catalog`, `obs_source_filters` and

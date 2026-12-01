@@ -54,7 +54,7 @@ export function isTwitchSignInView(value: unknown): value is TwitchSignInView {
 
 export const twitchSignInStatusLabels: Record<TwitchSignInStatus, string> = {
   pending: english('labels.signIn.pending'), slow_down: english('labels.signIn.slowDown'), denied: english('labels.signIn.denied'),
-  expired: english('labels.signIn.expired'), done: english('labels.signIn.done'),
+  expired: english('labels.signIn.expired'), cancelled: english('labels.signIn.cancelled'), done: english('labels.signIn.done'),
 };
 
 export function isTwitchSignInPollView(value: unknown): value is TwitchSignInPollView {
@@ -117,6 +117,14 @@ export class TwitchSettingsStore {
   setClientId(client_id: string) { return this.save({ ...this.current(), client_id }); }
   // The webview never holds the tokens; this only forgets them (null) in the Keychain.
   forgetTokens() { return this.run('set_twitch_tokens', { tokens: null }); }
+  // Cancels a sign-in in progress (the next poll answers 'cancelled').
+  async cancelSignIn(): Promise<boolean> {
+    const ok = await this.run('twitch_cancel_sign_in');
+    if (ok) this.set({ signIn: null, signInStatus: 'cancelled' });
+    return ok;
+  }
+  // Signs out: revokes the token at Twitch (best effort) and forgets it everywhere.
+  signOut() { return this.run('twitch_sign_out'); }
   // Probes the saved client id and tokens (validate, refreshing once on a 401) and returns a state with a fix hint.
   async testConnection(): Promise<boolean> {
     if (!this.state.desktop || this.state.testing) return false;

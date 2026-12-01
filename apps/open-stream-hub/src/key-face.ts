@@ -37,6 +37,7 @@ export function tileIconOf(action?: BindingAction): TileIcon {
     case 'open_url': return 'web';
     // A terminal session opens an app window, and a program is an app without one: both read as a launch (TileIcon::of).
     case 'launch_app': case 'terminal_command': case 'run_program': case 'plugin': return 'application';
+    // A chat message is text the user wrote, sent elsewhere (TileIcon::of).
     case 'text': return 'text';
     case 'multi_action': case 'conditional': case 'macro': return 'sequence';
     case 'profile': return 'profile';

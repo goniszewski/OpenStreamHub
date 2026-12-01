@@ -58,6 +58,7 @@
 //! - On the dial, `page` names the dial function (`"function:2"`, or `"dial"` for a profile without dial functions),
 //!   `slot` is 0, and the picture is a 240×240 baseline JPEG of at most 40 KiB, shown instead of the dial's own face
 //!   while that function is current.
+//! - `{"id":13,"type":"twitch_disable"}` stops a run started with Twitch from sending anything more to Twitch (the app turned Twitch off or signed out); later `twitch_*` actions fail without any request.
 //! - `{"id":12,"type":"twitch_token","access_token":"<token>"}` replaces the access token of a run started with
 //!   `--twitch-token-stdin`, after the supervisor (the only one that refreshes) renewed it. The token is never echoed.
 //!
@@ -166,6 +167,7 @@ enum Request {
     TwitchToken {
         access_token: String,
     },
+    TwitchDisable,
     PluginResult {
         request: u64,
         ok: bool,
@@ -318,6 +320,13 @@ pub fn answer<T: ReportTransport + ?Sized>(
             Some(twitch) => cooltek_sdk_service::twitch::TwitchToken::new(access_token)
                 .and_then(|token| twitch.set_access_token(token))
                 .map(|()| json!({})),
+            None => Err("this run has no Twitch sign-in".to_string()),
+        },
+        (Request::TwitchDisable, _) => match &hooks.twitch {
+            Some(twitch) => {
+                twitch.disable();
+                Ok(json!({}))
+            }
             None => Err("this run has no Twitch sign-in".to_string()),
         },
         (_, None) => Err("this module has no per-LED lighting".to_string()),
@@ -494,6 +503,27 @@ mod tests {
         let without = answer(&fake(), None, &Hooks::default(), line);
         assert_eq!(without["ok"], false);
         assert!(!without.to_string().contains("s3cret"));
+    }
+
+    #[test]
+    fn a_twitch_disable_stops_the_runs_client_from_sending() {
+        use cooltek_sdk_service::twitch::{TwitchClient, TwitchClientId, TwitchToken};
+        let client = TwitchClient::new(
+            TwitchClientId::new("abcdefghijklmnopqrstuvwxyz0123".into()).unwrap(),
+            TwitchToken::new("old0token".into()).unwrap(),
+            TwitchToken::new("oldr3fresh".into()).unwrap(),
+        );
+        let hooks = Hooks {
+            twitch: Some(client.clone()),
+            ..Hooks::default()
+        };
+        assert!(!client.is_disabled());
+        let line = r#"{"id":6,"type":"twitch_disable"}"#;
+        let result = answer(&fake(), None, &hooks, line);
+        assert_eq!(result, json!({"type":"control_result","id":6,"ok":true}));
+        assert!(client.is_disabled());
+        let without = answer(&fake(), None, &Hooks::default(), line);
+        assert_eq!(without["ok"], false);
     }
 
     #[test]

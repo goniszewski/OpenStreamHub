@@ -1054,6 +1054,28 @@ impl Services {
             .count()
     }
 
+    /// Tells every running service that was started with Twitch to send
+    /// nothing more (`twitch_disable`), because Twitch was turned off or
+    /// signed out. The count is the services that acknowledged it.
+    pub fn disable_twitch(&self) -> usize {
+        let pipes: Vec<Arc<ControlPipe>> = self
+            .lock()
+            .values()
+            .filter(|handle| !handle.finished() && handle.twitch_user.is_some())
+            .map(|handle| Arc::clone(&handle.control))
+            .collect();
+        pipes
+            .iter()
+            .filter(|pipe| {
+                pipe.request(
+                    cooltek_sdk_service::twitch::disable_request(),
+                    CONTROL_TIMEOUT,
+                )
+                .is_ok()
+            })
+            .count()
+    }
+
     /// Ids of services whose child has not exited, sorted.
     pub fn running_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self

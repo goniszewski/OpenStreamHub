@@ -184,6 +184,12 @@ impl SettingsFile {
 /// start-up. Arguments: user id, client id, new access token.
 pub type Pusher = Box<dyn Fn(&str, &str, &TwitchToken) + Send + Sync>;
 
+/// Stops every running service that was started with Twitch from sending
+/// anything more (`services.disable_twitch`). Called when the sign-in is
+/// forgotten: Twitch turned off, signed out, another Client ID, or a refresh
+/// the user's Twitch application refused. Set once at start-up.
+pub type Disabler = Box<dyn Fn() + Send + Sync>;
+
 /// Settings storage and the held tokens; the lock serializes read-modify-write.
 /// Refresh tokens are single-use and several services run at once, so this
 /// state is the only place that refreshes: under `refresh_lock`, storing the
@@ -208,6 +214,7 @@ pub struct TwitchState {
     /// Set by `sign_in_cancel` to stop a sign-in in progress.
     cancel_sign_in: Mutex<bool>,
     pusher: OnceLock<Pusher>,
+    disabler: OnceLock<Disabler>,
 }
 
 impl TwitchState {
@@ -239,12 +246,18 @@ impl TwitchState {
             expires_at: Mutex::new(None),
             cancel_sign_in: Mutex::new(false),
             pusher: OnceLock::new(),
+            disabler: OnceLock::new(),
         })
     }
 
     /// Sets the pusher once; later calls are ignored.
     pub fn set_pusher(&self, pusher: Pusher) {
         let _ = self.pusher.set(pusher);
+    }
+
+    /// Sets the disabler once; later calls are ignored.
+    pub fn set_disabler(&self, disabler: Disabler) {
+        let _ = self.disabler.set(disabler);
     }
 
     /// The held tokens, reading the vault the first time. The vault holds
@@ -562,6 +575,10 @@ impl TwitchState {
                 .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = None;
         }
         let view = self.set_tokens(None)?;
+        // Running services still hold the old tokens: tell them to send nothing more.
+        if let Some(disable) = self.disabler.get() {
+            disable();
+        }
         let mut settings = view.settings.clone();
         settings.user_id = None;
         settings.login = None;

@@ -2587,6 +2587,10 @@ pub fn run() {
                     .services
                     .push_twitch_token(user_id, client_id, token);
             }));
+            let disabler = app.handle().clone();
+            state.twitch.set_disabler(Box::new(move || {
+                disabler.state::<AppState>().services.disable_twitch();
+            }));
             state.twitch.start_maintainer();
             // Plugin processes, started for the module runs that execute a profile using them.
             #[cfg(unix)]

@@ -119,6 +119,15 @@ pub const TWITCH_UNAVAILABLE: &str = "Twitch is not configured for this run (tur
 /// channel (`twitch_token`).
 pub const TOKEN_REJECTED_RECORD: &str = "twitch_token_rejected";
 
+/// The answer to an action run after Twitch was turned off or signed out.
+pub const TWITCH_DISABLED: &str = "Twitch was turned off or signed out in OpenStreamHub while this run was active; no action was taken (start the profile again to use Twitch)";
+
+/// The `twitch_disable` control request: the app's way to stop a running
+/// service from sending anything more to Twitch.
+pub fn disable_request() -> Value {
+    json!({"type": "twitch_disable"})
+}
+
 /// Called after a 401, so the app can renew the token.
 pub type RejectedHook = Arc<dyn Fn() + Send + Sync>;
 
@@ -432,6 +441,10 @@ pub struct TwitchClient {
     last_clip: Arc<Mutex<Option<String>>>,
     /// Called after a 401, so the app can renew the token.
     rejected: Option<RejectedHook>,
+    /// Set by the app's `twitch_disable` control request when Twitch is turned
+    /// off or signed out while this run lives; shared by every clone and
+    /// checked before each request, so nothing is sent afterwards.
+    disabled: Arc<AtomicBool>,
 }
 
 impl Clone for TwitchClient {
@@ -444,6 +457,7 @@ impl Clone for TwitchClient {
             cancellation: self.cancellation.clone(),
             last_clip: Arc::clone(&self.last_clip),
             rejected: self.rejected.clone(),
+            disabled: Arc::clone(&self.disabled),
         }
     }
 }
@@ -493,8 +507,21 @@ impl TwitchClient {
             cancellation: None,
             last_clip: Arc::new(Mutex::new(None)),
             rejected: None,
+            disabled: Arc::new(AtomicBool::new(false)),
             client_id,
         }
+    }
+
+    /// Stops this run (and every clone of the client) from sending anything
+    /// to Twitch: the app turned Twitch off or signed out while it lives. A
+    /// restart under the new settings is the only way back.
+    pub fn disable(&self) {
+        self.disabled.store(true, Ordering::Release);
+    }
+
+    /// Whether [`TwitchClient::disable`] was called.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled.load(Ordering::Acquire)
     }
 
     /// Shortens the per-action deadline; it never exceeds [`DEFAULT_TIMEOUT`].
@@ -597,6 +624,9 @@ impl TwitchClient {
                 "twitch_open_last_clip opens its URL through the host's open_url; no request was sent"
                     .into(),
             );
+        }
+        if self.is_disabled() {
+            return Err(TWITCH_DISABLED.into());
         }
         self.check_cancellation()?;
         let deadline = Instant::now() + self.timeout;
@@ -2112,6 +2142,17 @@ mod tests {
             .run(&Action::TwitchClearChat)
             .unwrap_err();
         assert!(error.contains("cancelled"), "{error}");
+        assert!(seen_of(&transport).is_empty());
+    }
+
+    #[test]
+    fn a_disabled_client_sends_nothing_and_every_clone_is_disabled() {
+        let (client, transport) = make_client(vec![]);
+        let clone = client.clone();
+        client.disable();
+        assert!(clone.is_disabled());
+        let error = clone.run(&Action::TwitchClearChat).unwrap_err();
+        assert!(error.contains("turned off or signed out"), "{error}");
         assert!(seen_of(&transport).is_empty());
     }
 

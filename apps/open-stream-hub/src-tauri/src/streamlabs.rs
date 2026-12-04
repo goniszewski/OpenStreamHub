@@ -19,8 +19,8 @@
 //! Streamlabs always asks for the token, so a session gets Streamlabs only
 //! when the switch is on **and** a token is held. Like the OBS setting it is
 //! read once when the user starts a managed session and kept with it through
-//! every restart. The transport is unverified against a real Streamlabs
-//! Desktop (see `docs/masterhub-actions.md`).
+//! every restart. Streamlabs support is experimental: the transport has only
+//! run against a fake server (see `docs/masterhub-actions.md`).
 
 use crate::{keychain::PasswordVault, store};
 use cooltek_sdk_service::{
@@ -401,7 +401,7 @@ impl StreamlabsConnection {
             ),
             Probe::Done(StreamlabsStatus::Failed) => (
                 "failed",
-                "Streamlabs Desktop answered but the connection did not complete. This connection is not yet verified against every Streamlabs Desktop version.".to_string(),
+                "Streamlabs Desktop answered but the connection did not complete. Streamlabs support is experimental.".to_string(),
             ),
         };
         Self { state, message }

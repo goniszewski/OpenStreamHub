@@ -1,6 +1,6 @@
 # Importing official MasterHUB profiles
 
-OpenStreamHub can import a profile exported by the official MasterHUB app for Windows (a `.mhz` file), or the `.zip` of several `.mhz` files that the official app writes for a multi-profile export. The format and the mapping rules are in [the `.mhz` format analysis](research/masterhub-mhz-format.md). The importer has been tested with synthetic files only, not with real exports.
+OpenStreamHub can import a profile exported by the official MasterHUB app for Windows (a `.mhz` file), or the `.zip` of several `.mhz` files that the official app writes for a multi-profile export. The format and the mapping rules are in [the `.mhz` format analysis](research/masterhub-mhz-format.md). The importer is experimental with real exports: its tests use synthetic files.
 
 ## How to import
 
@@ -32,6 +32,8 @@ Program launches and closes (`app-files`), recorded macros, timers, clocks, ligh
 ## Exporting to `.mhz`
 
 **Export .mhz** (next to **Export** in Manage profiles) writes the current profile — including unsaved edits — as an official single-profile `.mhz` file in the app's exports folder, named `<profile>-<timestamp>.mhz` like the JSON exports, and keeps the newest 20 per profile. The file is a ZIP with one entry named `profile<id>_<baseSerial>`: the id is a short number derived (CRC-32) from the saved profile's id when the draft came from one, else from the content — a label for the file name, not a unique id (collisions are possible, a content-derived one changes with each edit), and the importer never reads it back. The base serial is the connected base's serial (a fixed placeholder when no base is connected, which is fine because a file import remaps module sections by position and never requires a matching serial). The implementation is in `src-tauri/src/mhz/export.rs`; it has been validated only by round-tripping through our own importer (everything bound round-trips exactly, except the two dial shapes in the last bullet), never against the official Windows app.
+
+Export is experimental with the official Windows app: its tests re-import the file with our own importer.
 
 What the export carries and what it does not:
 

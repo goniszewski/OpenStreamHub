@@ -100,7 +100,7 @@ All options of `masterhub-service run`, as defined in `crates/cooltek-sdk-cli/sr
 | `--profile-switch-requests` | Report `profile` actions as `profile_switch_requested` for a supervising session manager. |
 | `--obs-endpoint ADDR` | Loopback obs-websocket endpoint for `obs_scene` (`127.0.0.1:PORT`, `[::1]:PORT` or `localhost:PORT`). |
 | `--obs-password-stdin` | Read the OBS password from the first line of stdin. Requires `--obs-endpoint`. |
-| `--streamlabs-endpoint ADDR` | Loopback Streamlabs Desktop Remote Control endpoint for the `streamlabs_*` actions (`127.0.0.1:PORT`, `[::1]:PORT` or `localhost:PORT`; Streamlabs uses 59650 by default). Requires `--streamlabs-token-stdin`. Unverified against a real Streamlabs Desktop. |
+| `--streamlabs-endpoint ADDR` | Loopback Streamlabs Desktop Remote Control endpoint for the `streamlabs_*` actions (`127.0.0.1:PORT`, `[::1]:PORT` or `localhost:PORT`; Streamlabs uses 59650 by default). Requires `--streamlabs-token-stdin`. Experimental. |
 | `--streamlabs-token-stdin` | Read the Streamlabs API token from the next line of stdin: the line after the OBS password when `--obs-password-stdin` is also given, otherwise the first. Requires `--streamlabs-endpoint`. |
 | `--twitch-client-id ID` | The user's own Twitch application client id for the `twitch_*` actions (bring-your-own-app; OpenStreamHub ships no id or secret). Requires `--twitch-token-stdin`. |
 | `--twitch-token-stdin` | Read the two Twitch OAuth token lines (access, then refresh) from stdin, after the OBS password and Streamlabs token lines when those flags are also given. Requires `--twitch-client-id`. Never in argv, logs or errors. |
@@ -286,7 +286,7 @@ Protocol, limits and the password channel are described in [the action catalogue
 - `--streamlabs-endpoint 127.0.0.1:PORT` (or `[::1]:PORT`, `localhost:PORT`): the loopback Remote Control endpoint of Streamlabs Desktop (default port 59650) for every `streamlabs_*` action. Anything else is rejected during argument parsing. It requires `--streamlabs-token-stdin`, because Streamlabs always asks for the token. Without it a Streamlabs action is logged as `action_unavailable`. With it, `service_start` details add `"streamlabs":{"endpoint":"127.0.0.1:59650"}`, never the token.
 - `--streamlabs-token-stdin` (requires `--streamlabs-endpoint`): read the API token (Streamlabs Desktop › Settings › Remote Control, Show details) from one line of stdin (at most 256 bytes, no control characters) before the device is opened. **Line order:** when both secrets are given, stdin carries the OBS password line first and the token line second; each line is present exactly when its flag is, and neither secret can contain a newline, so the lines cannot be confused. There is no option or environment variable that takes the token itself. Example: `printf '%s\n%s\n' "$OBS_PASSWORD" "$STREAMLABS_TOKEN" | masterhub-service run --profile p.json --path-hex HEX --execute --obs-endpoint 127.0.0.1:4455 --obs-password-stdin --streamlabs-endpoint 127.0.0.1:59650 --streamlabs-token-stdin | tee run.jsonl`.
 
-The Streamlabs transport (JSON-RPC text frames on the raw WebSocket path `/api/websocket`) is unverified against a real Streamlabs Desktop; see [the action catalogue](masterhub-actions.md#streamlabs).
+The Streamlabs transport (JSON-RPC text frames on the raw WebSocket path `/api/websocket`) is experimental; see [the action catalogue](masterhub-actions.md#streamlabs).
 
 ### Twitch options
 
@@ -295,7 +295,7 @@ The Streamlabs transport (JSON-RPC text frames on the raw WebSocket path `/api/w
 
 - **A 401 mid-run is not retried**: the press fails with the sign-in error and the service writes `{"type":"twitch_token_rejected","schema_version":1}`. With `--control` the supervisor (the only one that refreshes, since refresh tokens are single-use) then sends `{"type":"twitch_token","access_token":"…"}` (see [the control channel](#the-control-channel)); the run swaps the token in place and the next press works. A run without `--control` never gets a new token and needs a restart after the access token's four hours.
 
-The Twitch transport is `/usr/bin/curl` (the crate forbids TLS and async dependencies), talking to `https://api.twitch.tv/helix` and `https://id.twitch.tv/oauth2`. Verified against Twitch's published documentation and an in-process fake transport, not yet against a live signed-in account; see [the action catalogue](masterhub-actions.md#twitch).
+The Twitch transport is `/usr/bin/curl` (the crate forbids TLS and async dependencies), talking to `https://api.twitch.tv/helix` and `https://id.twitch.tv/oauth2`. Partly checked on a real channel; the rest is experimental. See [the action catalogue](masterhub-actions.md#twitch).
 
 A `profile` action is never dispatched. After its `event` record the service writes `profile_switch_requested` (`event`, `direction`) when `--profile-switch-requests` is given, or `action_unavailable` (`event`, `action`, `reason`) otherwise. Neither is a failure or ends the session. `service_end` adds `profile_request_count`; these actions are not in `action_count` or `incomplete_action_count`. The fields are additive, so records keep `schema_version` 1. See [the action catalogue](masterhub-actions.md#profile-nextprevious-profile).
 

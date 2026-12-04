@@ -3624,12 +3624,7 @@ mod tests {
         let flag = Arc::clone(&rejected);
         let (transport, seen) = shared(vec![
             users_ok(),
-            // The message is answered 401, the refresh succeeds, the retry is 401 again.
-            Reply::Status(401, r#"{"message":"Invalid OAuth token"}"#.into()),
-            Reply::Status(
-                200,
-                r#"{"access_token":"new0token","refresh_token":"newr3fresh"}"#.into(),
-            ),
+            // The message is answered 401: nothing is refreshed or retried.
             Reply::Status(401, r#"{"message":"Invalid OAuth token"}"#.into()),
         ]);
         let client = twitch_client(transport).with_rejected_hook(Arc::new(move || {
@@ -3654,8 +3649,8 @@ mod tests {
             "{error}"
         );
         assert!(rejected.load(Ordering::SeqCst));
-        // users, message, refresh, retried message: never more.
-        assert_eq!(seen.lock().unwrap().seen.len(), 4);
+        // users and the message: never a refresh or a retry.
+        assert_eq!(seen.lock().unwrap().seen.len(), 2);
     }
 
     #[test]

@@ -129,6 +129,22 @@ describe('import', () => {
     expect(session.getState().notice).toBe('Imported Answers. It answers AI agent permission prompts, so it runs as a dry run until you review it and allow it to execute actions in the profile manager.');
   });
 
+  it('says a profile that posts a Twitch chat message needs the review, with a button that leads to it', async () => {
+    const { session } = await open([stored('a', 'Alpha')]);
+    let opened = 0;
+    session.openImportReview = () => { opened += 1; };
+    const chat = upgradeKeypadProfile({ schema_version: 1, name: 'Chat', bindings: [
+      { module: 'm003k', control: 0, gesture: 'pressed', action: { type: 'twitch_chat_message', message: 'Hello' } },
+    ] });
+    await importFile(session, file(JSON.stringify(chat)));
+    await flush();
+    expect(session.getState().notice).toBe('Imported Chat. It posts a Twitch chat message, so it runs as a dry run until you review it and allow it to execute actions in the profile manager.');
+    expect(session.getState().noticeAction?.label).toBe('Review and allow');
+    session.getState().noticeAction!.run();
+    await flush();
+    expect(opened).toBe(1);
+  });
+
   it('suffixes a conflicting name instead of overwriting', async () => {
     const { session, calls } = await open([stored('a', 'Alpha'), stored('b', 'Alpha (imported)')]);
     await importFile(session, file(JSON.stringify({ schema_version: 1, name: 'Alpha', bindings: [] })));

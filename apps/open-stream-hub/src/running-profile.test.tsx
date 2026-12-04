@@ -48,9 +48,10 @@ describe('the sidebar running-profile choice', () => {
     expect(defaultId).toBe('b');
     // The module already on it and the stopped one are left alone.
     expect(switched.sort()).toEqual(['bad>b', 'k>b']);
-    expect(note).toBe('Studio now runs on 1 module. 1 could not be switched.');
-    expect(await applyRunningProfile('b', 'Studio', runs(run('k', 'a'), run('d', 'a')), { ...actions, switchProfile: async () => true })).toBe('Studio now runs on 2 modules.');
-    expect(await applyRunningProfile('b', 'Studio', runs(run('d', 'b')), actions)).toBe('Every running module already runs Studio.');
-    expect(await applyRunningProfile('b', 'Studio', runs(), actions)).toBe('Nothing is running yet. Modules start with Studio.');
+    expect(note).toEqual({ text: 'Studio now runs on 1 module. 1 could not be switched.', failed: true });
+    expect(await applyRunningProfile('b', 'Studio', runs(run('k', 'a'), run('d', 'a')), { ...actions, switchProfile: async () => false, failureReason: () => 'it can run only as a dry run' })).toEqual({ text: 'Studio could not be switched on 2 modules: it can run only as a dry run.', failed: true });
+    expect(await applyRunningProfile('b', 'Studio', runs(run('k', 'a'), run('d', 'a')), { ...actions, switchProfile: async () => true })).toEqual({ text: 'Studio now runs on 2 modules.', failed: false });
+    expect(await applyRunningProfile('b', 'Studio', runs(run('d', 'b')), actions)).toEqual({ text: 'Every running module already runs Studio.', failed: false });
+    expect(await applyRunningProfile('b', 'Studio', runs(), actions)).toEqual({ text: 'Nothing is running yet. Modules start with Studio.', failed: false });
   });
 });

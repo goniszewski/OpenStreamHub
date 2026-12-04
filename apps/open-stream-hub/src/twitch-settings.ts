@@ -10,23 +10,22 @@ import { errorMessage } from './ui-model';
 // runs in the backend (twitch_sign_in_start / twitch_sign_in_poll) and every reply says only whether tokens are
 // set. A run gets Twitch only while it is on, a client id is set and tokens are held.
 
-export const defaultTwitchSettings: TwitchSettingsView = { settings: { enabled: false, client_id: '' }, tokens_set: false };
+export const defaultTwitchSettings: TwitchSettingsView = { enabled: false, client_id: '', tokens_set: false };
 
 // Mirrors twitch_args in Rust: the masterhub-service flags a managed run started with `settings` gets. The client
 // id is public (it goes in argv); the tokens never do (they follow on stdin).
 export function twitchFlags(settings: TwitchSettingsView): string[] {
-  if (!settings.settings.enabled || !settings.tokens_set || !settings.settings.client_id) return [];
-  return ['--twitch-client-id', settings.settings.client_id, '--twitch-token-stdin'];
+  if (!settings.enabled || !settings.tokens_set || !settings.client_id) return [];
+  return ['--twitch-client-id', settings.client_id, '--twitch-token-stdin'];
 }
 
 export function isTwitchSettingsView(value: unknown): value is TwitchSettingsView {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
-  if (Object.keys(record).length !== 2 || typeof record.tokens_set !== 'boolean') return false;
-  const settings = record.settings;
-  if (!settings || typeof settings !== 'object') return false;
-  const inner = settings as Record<string, unknown>;
-  return Object.keys(inner).length === 2 && typeof inner.enabled === 'boolean' && typeof inner.client_id === 'string';
+  const known = ['enabled', 'client_id', 'tokens_set', 'user_id', 'login'];
+  return Object.keys(record).every(key => known.includes(key))
+    && typeof record.enabled === 'boolean' && typeof record.client_id === 'string' && typeof record.tokens_set === 'boolean'
+    && ['user_id', 'login'].every(key => record[key] === undefined || typeof record[key] === 'string');
 }
 
 export const twitchConnectionLabels: Record<TwitchConnectionState, string> = {
@@ -107,7 +106,7 @@ export class TwitchSettingsStore {
   }
 
   private current(): TwitchSettings {
-    const { enabled, client_id } = this.state.settings.settings;
+    const { enabled, client_id } = this.state.settings;
     return { enabled, client_id };
   }
 

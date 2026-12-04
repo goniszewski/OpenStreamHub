@@ -1,17 +1,18 @@
 //! Twitch control over the Helix API (`https://api.twitch.tv/helix`) and
 //! OAuth (`https://id.twitch.tv/oauth2`), for the twelve `twitch_*` actions.
 //!
-//! **API verification note (web-checked 2026-04 against dev.twitch.tv and
-//! the Helix reference, recorded here because docs/research is owned
-//! elsewhere).** Confirmed current: device authorization grant —
-//! `POST https://id.twitch.tv/oauth2/device/code` (form `client_id`,
-//! `scope`) returning `device_code`, `user_code`, `verification_uri`,
-//! `expires_in`, `interval`, polled with `POST https://id.twitch.tv/oauth2/token`
+//! **API verification note (read on the live dev.twitch.tv pages in
+//! November and December 2026).** Device authorization grant —
+//! `POST https://id.twitch.tv/oauth2/device` (form `client_id`, `scopes`)
+//! returning `device_code`, `user_code`, `verification_uri`, `expires_in`,
+//! `interval`, polled with `POST https://id.twitch.tv/oauth2/token`
 //! (`grant_type=urn:ietf:params:oauth:grant-type:device_code`, `device_code`,
-//! `client_id`; poll errors `authorization_pending`, `slow_down`,
-//! `access_denied`, `expired_token`); refresh — `POST /oauth2/token`
+//! `client_id`, `scopes`; a pending poll is a 400 with
+//! `message: "authorization_pending"`, a spent code `"invalid device code"`;
+//! `slow_down`, `access_denied` and `expired_token` are not documented by
+//! Twitch and are accepted as RFC 8628 names them); refresh — `POST /oauth2/token`
 //! (`grant_type=refresh_token`, `refresh_token`, `client_id`, no client
-//! secret for public clients, 401 when the refresh token is revoked);
+//! secret for public clients, 400 or 401 when the refresh token is refused);
 //! validate — `GET /oauth2/validate` with `Authorization: OAuth <token>`
 //! (`Bearer` also accepted) returning `client_id`, `login`, `scopes`,
 //! `user_id`, `expires_in`. Helix calls carry `Authorization: Bearer <token>`
@@ -37,9 +38,7 @@
 //! need no extra scope with a user token. NOT verified against a live
 //! account: no token was ever used, so request/response shapes come from
 //! the docs and from a static reading of the official app
-//! (`docs/research/masterhub-twitch-actions.md`); the device-code endpoint
-//! path `/oauth2/device/code` is the long-documented one (the 2025 docs
-//! page also shows `/oauth2/device`).
+//! (`docs/research/masterhub-twitch-actions.md`).
 //!
 //! **Transport.** The crate has no TLS and no async runtime, so HTTPS goes
 //! through `/usr/bin/curl` as a bounded subprocess (the `osascript` pattern
@@ -74,8 +73,9 @@
 //! - **Own channel only.** `broadcaster_id` and `moderator_id` are always
 //!   the signed-in user, resolved once per action through
 //!   `GET /helix/users`.
-//! - **Every call checks its HTTP status.** A 401 refreshes the token once
-//!   and retries once; a failed refresh, a 429 rate limit and an offline
+//! - **Every call checks its HTTP status.** A 401 is not refreshed or retried
+//!   here (only the app spends the single-use refresh token, with
+//!   [`TwitchClient::refresh_tokens`]); it, a 429 rate limit and an offline
 //!   channel (markers, ads, clips answer 400 with a message) are action
 //!   errors. Server text in an error is redacted, sanitized and cut short.
 //! - **URLs are fixed.** Only `api.twitch.tv` and `id.twitch.tv` are ever
@@ -606,10 +606,9 @@ impl TwitchClient {
         Ok(())
     }
 
-    /// Runs a Twitch action: every Helix call, a refresh and one retry,
-    /// inside one deadline. An action that does not talk to Twitch fails
-    /// without any I/O. No retry beyond the single 401 refresh; after an
-    /// error an earlier request may already have taken effect.
+    /// Runs a Twitch action: every Helix call inside one deadline. An action
+    /// that does not talk to Twitch fails without any I/O. Nothing is retried;
+    /// after an error an earlier request may already have taken effect.
     pub fn run(&self, action: &Action) -> Result<(), String> {
         if !action.uses_twitch()
             || matches!(
@@ -654,8 +653,7 @@ impl TwitchClient {
         format!("Twitch: {}", self.redact(&detail))
     }
 
-    /// "Test connection": validates the access token (refreshing once on a
-    /// 401), checks it belongs to the configured application, then reads the
+    /// "Test connection": validates the access token, checks it belongs to the configured application, then reads the
     /// signed-in user. Neither token nor any Twitch text is ever returned.
     pub fn probe(&self) -> TwitchStatus {
         let Some(tokens) = self.tokens() else {
@@ -677,9 +675,10 @@ impl TwitchClient {
         }
     }
 
-    /// Validates the held access token (`GET /oauth2/validate`), refreshing
-    /// once on a 401, and returns Twitch's `expires_in` in seconds.
-    /// `Err(TokenRefused)` means the token and the refresh were both refused.
+    /// Validates the held access token (`GET /oauth2/validate`) and returns
+    /// Twitch's `expires_in` in seconds. `Err(TokenRefused)` means the access
+    /// token was refused; the owner of the refresh token may then call
+    /// [`TwitchClient::refresh_tokens`] and keep the new pair.
     pub fn validate_token(&self) -> Result<u64, TwitchStatus> {
         let Some(tokens) = self.tokens() else {
             return Err(TwitchStatus::NotSignedIn);
@@ -757,11 +756,11 @@ impl TwitchClient {
         };
         let body = form(&[
             ("client_id", self.client_id.as_str()),
-            ("scope", SIGN_IN_SCOPES),
+            ("scopes", SIGN_IN_SCOPES),
         ]);
         let response = session.raw(HttpRequest {
             method: "POST",
-            url: format!("{OAUTH}/device/code"),
+            url: format!("{OAUTH}/device"),
             body: Some(body),
             content_type: Some("application/x-www-form-urlencoded"),
             auth: None,
@@ -800,6 +799,7 @@ impl TwitchClient {
             ("grant_type", DEVICE_GRANT),
             ("device_code", device_code.as_str()),
             ("client_id", self.client_id.as_str()),
+            ("scopes", SIGN_IN_SCOPES),
         ]);
         let response = session.raw(HttpRequest {
             method: "POST",
@@ -830,15 +830,27 @@ impl TwitchClient {
                 }
             }
             400 => {
-                let error = serde_json::from_str::<Value>(&response.body)
-                    .ok()
-                    .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+                // Twitch names the state in `message`; RFC 8628 uses `error`.
+                let body = serde_json::from_str::<Value>(&response.body).unwrap_or_default();
+                let state = ["message", "error"]
+                    .iter()
+                    .filter_map(|key| body.get(key).and_then(Value::as_str))
+                    .find(|value| {
+                        matches!(
+                            *value,
+                            "authorization_pending"
+                                | "slow_down"
+                                | "access_denied"
+                                | "expired_token"
+                                | "invalid device code"
+                        )
+                    })
                     .unwrap_or_default();
-                match error.as_str() {
+                match state {
                     "authorization_pending" => Ok(DevicePoll::Pending),
                     "slow_down" => Ok(DevicePoll::SlowDown),
                     "access_denied" => Ok(DevicePoll::Denied),
-                    "expired_token" => Ok(DevicePoll::Expired),
+                    "expired_token" | "invalid device code" => Ok(DevicePoll::Expired),
                     _ => Err("Twitch refused the device sign-in poll (HTTP 400)".into()),
                 }
             }
@@ -938,15 +950,6 @@ pub enum RefreshError {
     Failed(String),
 }
 
-fn refresh_error_string(error: RefreshError) -> String {
-    match error {
-        RefreshError::Rejected(status) => {
-            format!("the token refresh was refused with HTTP {status}; sign in again")
-        }
-        RefreshError::Failed(message) => message,
-    }
-}
-
 /// What [`TwitchClient::probe`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TwitchStatus {
@@ -955,8 +958,7 @@ pub enum TwitchStatus {
     Connected,
     /// No tokens are held (the app maps this to "sign in").
     NotSignedIn,
-    /// The access token was refused and so was the refresh (revoked):
-    /// sign in again.
+    /// The access token was refused (expired or revoked).
     TokenRefused,
     /// The token is valid but was issued to a different application.
     DifferentClient,
@@ -1049,9 +1051,10 @@ impl Session<'_> {
             .call(&request, timeout)
     }
 
-    /// A Helix call with the current access token. A 401 refreshes the
-    /// token once and retries the call once; any other non-2xx status is an
-    /// error naming the cause.
+    /// A Helix call with the current access token. Any non-2xx status is an
+    /// error naming the cause. A 401 never refreshes here: refresh tokens are
+    /// single-use and only the app may spend one (it hears of the 401 through
+    /// the rejected hook).
     fn helix(
         &mut self,
         method: &'static str,
@@ -1070,16 +1073,6 @@ impl Session<'_> {
             body.as_ref().map(|(text, _)| text.as_str()),
             body.as_ref().map(|(_, ct)| *ct),
         )?;
-        if response.status == 401 {
-            self.refresh().map_err(refresh_error_string)?;
-            let response = self.call_authed(
-                method,
-                &url,
-                body.as_ref().map(|(text, _)| text.as_str()),
-                body.as_ref().map(|(_, ct)| *ct),
-            )?;
-            return self.client.parse(response, &format!("{method} {path}"));
-        }
         self.client.parse(response, &format!("{method} {path}"))
     }
 
@@ -1103,9 +1096,9 @@ impl Session<'_> {
         })
     }
 
-    /// Validates the access token (`GET /oauth2/validate`, `OAuth` scheme),
-    /// refreshing once on a 401, and checks the token's client id. On success
-    /// returns Twitch's `expires_in` in seconds.
+    /// Validates the access token (`GET /oauth2/validate`, `OAuth` scheme)
+    /// and checks the token's client id. On success returns Twitch's
+    /// `expires_in` in seconds. A 401 is `TokenRefused`; nothing is refreshed.
     fn validate(&mut self, access: &TwitchToken) -> Result<u64, TwitchStatus> {
         let response = self
             .raw(HttpRequest {
@@ -1116,29 +1109,10 @@ impl Session<'_> {
                 auth: Some(("OAuth", access.as_str().to_owned())),
             })
             .map_err(|_| TwitchStatus::Failed)?;
-        let status = match response.status {
-            200 => 200,
-            401 => {
-                if self.refresh().is_err() {
-                    return Err(TwitchStatus::TokenRefused);
-                }
-                let tokens = self.client.tokens().ok_or(TwitchStatus::Failed)?;
-                let again = self
-                    .raw(HttpRequest {
-                        method: "GET",
-                        url: format!("{OAUTH}/validate"),
-                        body: None,
-                        content_type: None,
-                        auth: Some(("OAuth", tokens.access.as_str().to_owned())),
-                    })
-                    .map_err(|_| TwitchStatus::Failed)?;
-                if again.status == 401 {
-                    return Err(TwitchStatus::TokenRefused);
-                }
-                again.status
-            }
-            status => status,
-        };
+        let status = response.status;
+        if status == 401 {
+            return Err(TwitchStatus::TokenRefused);
+        }
         if status != 200 {
             return Err(TwitchStatus::Failed);
         }
@@ -1913,47 +1887,36 @@ mod tests {
     }
 
     #[test]
-    fn a_401_refreshes_once_and_retries_once() {
+    fn a_401_is_an_action_error_and_never_spends_the_refresh_token() {
         let (client, transport) = make_client(vec![
             ok(USER),
             status(
                 401,
-                r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#,
+                r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token access-token-s3cret-0123456789"}"#,
             ),
-            ok(
-                r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":14820,"token_type":"bearer"}"#,
-            ),
-            status(204, ""),
         ]);
-        client.run(&Action::TwitchClearChat).unwrap();
+        let error = client.run(&Action::TwitchClearChat).unwrap_err();
+        assert!(error.contains("HTTP 401"), "{error}");
+        assert_no_secret(&error);
+        assert_eq!(seen_of(&transport).len(), 2, "no refresh and no retry");
+    }
+
+    #[test]
+    fn only_an_explicit_refresh_spends_the_refresh_token() {
+        let (client, transport) = make_client(vec![ok(
+            r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":14820,"token_type":"bearer"}"#,
+        )]);
+        let (access, refresh) = client.refresh_tokens().unwrap();
+        assert_eq!(access, TwitchToken::new("new-access".into()).unwrap());
+        assert_eq!(refresh, TwitchToken::new("new-refresh".into()).unwrap());
         let seen = seen_of(&transport);
-        let methods: Vec<(&'static str, String)> =
-            seen.iter().map(|s| (s.method, s.url.clone())).collect();
+        assert_eq!(seen[0].url, format!("{OAUTH}/token"));
         assert_eq!(
-            methods,
-            [
-                ("GET", format!("{HELIX}/users")),
-                (
-                    "DELETE",
-                    format!(
-                        "{HELIX}/moderation/chat?broadcaster_id=141981764&moderator_id=141981764"
-                    )
-                ),
-                ("POST", format!("{OAUTH}/token")),
-                (
-                    "DELETE",
-                    format!(
-                        "{HELIX}/moderation/chat?broadcaster_id=141981764&moderator_id=141981764"
-                    )
-                ),
-            ]
-        );
-        assert_eq!(
-            seen[2].auth_scheme, None,
+            seen[0].auth_scheme, None,
             "the refresh call is not authenticated"
         );
         assert_eq!(
-            seen[2].body.as_deref(),
+            seen[0].body.as_deref(),
             Some(
                 format!(
                     "grant_type=refresh_token&refresh_token={}&client_id={}",
@@ -1963,39 +1926,17 @@ mod tests {
                 .as_str()
             )
         );
-        assert_eq!(
-            seen[2].content_type,
-            Some("application/x-www-form-urlencoded")
-        );
-        assert_eq!(seen[3].auth_scheme, Some("Bearer"));
-        assert_eq!(
-            client.tokens().unwrap().access,
-            TwitchToken::new("new-access".into()).unwrap()
-        );
     }
 
     #[test]
-    fn a_failed_refresh_is_an_action_error_and_never_echoes_tokens() {
-        let (client, transport) = make_client(vec![
-            ok(USER),
-            status(
-                401,
-                r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token access-token-s3cret-0123456789"}"#,
-            ),
-            status(
-                401,
-                r#"{"error":"Unauthorized","status":401,"message":"Invalid refresh token refresh-token-s3cret-9876543210"}"#,
-            ),
-        ]);
-        let error = client.run(&Action::TwitchClearChat).unwrap_err();
-        assert!(error.contains("refresh"), "{error}");
-        assert!(error.contains("HTTP 401"), "{error}");
-        assert_no_secret(&error);
-        assert_eq!(
-            seen_of(&transport).len(),
-            3,
-            "no retry after a failed refresh"
-        );
+    fn a_refused_refresh_is_reported_as_rejected_without_echoing_tokens() {
+        let (client, _) = make_client(vec![status(
+            401,
+            r#"{"error":"Unauthorized","status":401,"message":"Invalid refresh token refresh-token-s3cret-9876543210"}"#,
+        )]);
+        let error = client.refresh_tokens().unwrap_err();
+        assert!(matches!(error, RefreshError::Rejected(401)), "{error:?}");
+        assert_no_secret(&format!("{error:?}"));
     }
 
     #[test]
@@ -2175,15 +2116,11 @@ mod tests {
         );
         assert_eq!(seen[1].url, format!("{HELIX}/users"));
 
-        // Token refused: 401, refresh 401.
-        let (client, _) = make_client(vec![
-            status(401, r#"{"message":"Invalid OAuth token"}"#),
-            status(
-                401,
-                r#"{"error":"Unauthorized","status":401,"message":"Invalid refresh token"}"#,
-            ),
-        ]);
+        // Token refused: one 401, and the probe spends no refresh token.
+        let (client, transport) =
+            make_client(vec![status(401, r#"{"message":"Invalid OAuth token"}"#)]);
         assert_eq!(client.probe(), TwitchStatus::TokenRefused);
+        assert_eq!(seen_of(&transport).len(), 1);
 
         // Valid token, wrong application.
         let (client, _) = make_client(vec![ok(
@@ -2212,10 +2149,7 @@ mod tests {
             ok(
                 r#"{"device_code":"dc-s3cret","user_code":"ABCD-1234","verification_uri":"https://www.twitch.tv/activate","expires_in":1800,"interval":5}"#,
             ),
-            status(
-                400,
-                r#"{"error":"authorization_pending","message":"pending","status":400}"#,
-            ),
+            status(400, r#"{"status":400,"message":"authorization_pending"}"#),
             ok(
                 r#"{"access_token":"new-access","refresh_token":"new-refresh","expires_in":14820,"scope":["user:write:chat"],"token_type":"bearer"}"#,
             ),
@@ -2250,11 +2184,17 @@ mod tests {
         // The start call is a form post to the device endpoint, unauthenticated.
         let seen = seen_of(&transport);
         assert_eq!(seen[0].method, "POST");
-        assert_eq!(seen[0].url, format!("{OAUTH}/device/code"));
+        assert_eq!(seen[0].url, format!("{OAUTH}/device"));
         assert_eq!(seen[0].auth_scheme, None);
         assert_eq!(
             seen[0].body.as_deref(),
-            Some(format!("client_id={CLIENT_ID}&scope={}", url_encode(SIGN_IN_SCOPES)).as_str())
+            Some(
+                format!(
+                    "client_id={CLIENT_ID}&scopes={}",
+                    url_encode(SIGN_IN_SCOPES)
+                )
+                .as_str()
+            )
         );
         // The poll carries the device code in the form body, never in argv.
         assert!(
@@ -2264,6 +2204,31 @@ mod tests {
                 .unwrap()
                 .contains("device_code=dc-s3cret")
         );
+        assert!(seen[1].body.as_deref().unwrap().contains("&scopes="));
+    }
+
+    #[test]
+    fn device_poll_reads_the_state_from_message_or_error() {
+        for (body, expected) in [
+            (
+                r#"{"status":400,"message":"authorization_pending"}"#,
+                "Pending",
+            ),
+            (r#"{"error":"slow_down"}"#, "SlowDown"),
+            (
+                r#"{"error":"Bad Request","status":400,"message":"access_denied"}"#,
+                "Denied",
+            ),
+            (
+                r#"{"status":400,"message":"invalid device code"}"#,
+                "Expired",
+            ),
+        ] {
+            let (client, _) = make_client(vec![status(400, body)]);
+            let code = TwitchToken::new("dc-s3cret".into()).unwrap();
+            let poll = client.poll_device_sign_in(&code).unwrap();
+            assert_eq!(format!("{poll:?}"), expected, "{body}");
+        }
     }
 
     #[test]

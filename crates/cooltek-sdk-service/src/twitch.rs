@@ -38,8 +38,8 @@
 //! need no extra scope with a user token. Request/response shapes come from
 //! the docs and from a static reading of the official app
 //! (`docs/research/masterhub-twitch-actions.md`). Sign-in, a chat message,
-//! four chat modes, Shield Mode, clear chat and title/category were checked
-//! on a real channel (4 December 2026); ads, markers, clips and token
+//! four chat modes, Shield Mode and clear chat were checked on a real
+//! channel (4 December 2026); title/category, ads, markers, clips and token
 //! renewal are experimental.
 //!
 //! **Transport.** The crate has no TLS and no async runtime, so HTTPS goes
@@ -1380,7 +1380,7 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
         }
         Action::TwitchSetStreamInfo { title, category } => {
             let (id, _) = session.user()?.clone();
-            let mut body = json!({ "broadcaster_id": id, "title": title });
+            let mut body = json!({ "title": title });
             if let Some(category) = category {
                 let found =
                     session.helix("GET", "/search/categories", &[("query", category)], None)?;
@@ -1414,7 +1414,12 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
                     .ok_or("Twitch response has no category id")?;
                 body["game_id"] = json!(game_id);
             }
-            session.helix("PATCH", "/channels", &[], Some(body))?;
+            session.helix(
+                "PATCH",
+                "/channels",
+                &[("broadcaster_id", id.as_str())],
+                Some(body),
+            )?;
             Ok(())
         }
         Action::TwitchCreateStreamMarker { description } => {
@@ -1960,10 +1965,13 @@ mod tests {
             format!("{HELIX}/search/categories?query=Just%20Chatting")
         );
         assert_eq!(seen[2].method, "PATCH");
-        assert_eq!(seen[2].url, format!("{HELIX}/channels"));
+        assert_eq!(
+            seen[2].url,
+            format!("{HELIX}/channels?broadcaster_id=141981764")
+        );
         assert_eq!(
             seen[2].body.as_deref(),
-            Some(r#"{"broadcaster_id":"141981764","game_id":"509658","title":"Late stream"}"#)
+            Some(r#"{"game_id":"509658","title":"Late stream"}"#)
         );
         // Title only: no category call.
         let (client, transport) = make_client(vec![ok(USER), ok("")]);
@@ -1976,9 +1984,10 @@ mod tests {
         let seen = seen_of(&transport);
         assert_eq!(seen.len(), 2);
         assert_eq!(
-            seen[1].body.as_deref(),
-            Some(r#"{"broadcaster_id":"141981764","title":"Only title"}"#)
+            seen[1].url,
+            format!("{HELIX}/channels?broadcaster_id=141981764")
         );
+        assert_eq!(seen[1].body.as_deref(), Some(r#"{"title":"Only title"}"#));
         // An unknown category fails before the PATCH.
         let (client, transport) = make_client(vec![
             ok(USER),

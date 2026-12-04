@@ -20,21 +20,31 @@ export function runningProfileValue(runs: Record<string, ServiceRun>, defaultId:
 export interface RunningProfileActions {
   setDefaultProfile(profileId: string): Promise<unknown>;
   switchProfile(sessionId: string, profileId: string, why: string): Promise<boolean>;
+  // Why the last switch was refused, when one was.
+  failureReason?(): string | null;
 }
+
+export interface RunningProfileNotice { text: string; failed: boolean }
 
 // Makes `profileId` the profile of every module: it becomes the default that modules starting by themselves use, and
 // every running module switches to it (the usual safe switch: an executing run pauses for confirmation when the profile
 // adds anything). A module that is not running stays as it is. Returns the notice to show.
-export async function applyRunningProfile(profileId: string, profileName: string, runs: Record<string, ServiceRun>, actions: RunningProfileActions): Promise<string> {
+export async function applyRunningProfile(profileId: string, profileName: string, runs: Record<string, ServiceRun>, actions: RunningProfileActions): Promise<RunningProfileNotice> {
   await actions.setDefaultProfile(profileId);
   const live = liveRuns(runs);
   const targets = live.filter(run => run.profileId !== profileId);
-  if (live.length === 0) return `Nothing is running yet. Modules start with ${profileName}.`;
-  if (targets.length === 0) return `Every running module already runs ${profileName}.`;
+  if (live.length === 0) return { text: `Nothing is running yet. Modules start with ${profileName}.`, failed: false };
+  if (targets.length === 0) return { text: `Every running module already runs ${profileName}.`, failed: false };
   const switched = (await Promise.all(targets.map(run => actions.switchProfile(run.serviceId, profileId, 'chosen in the sidebar')))).filter(Boolean).length;
   const failed = targets.length - switched;
-  const done = `${profileName} now runs on ${switched} ${switched === 1 ? 'module' : 'modules'}.`;
-  return failed ? `${done} ${failed} could not be switched.` : done;
+  const modules = (count: number) => `${count} ${count === 1 ? 'module' : 'modules'}`;
+  if (failed === 0) return { text: `${profileName} now runs on ${modules(switched)}.`, failed: false };
+  const reason = actions.failureReason?.()?.replace(/\.$/, '');
+  const why = reason ? `: ${reason}.` : '.';
+  const text = switched === 0
+    ? `${profileName} could not be switched on ${modules(failed)}${why}`
+    : `${profileName} now runs on ${modules(switched)}. ${failed} could not be switched${why}`;
+  return { text, failed: true };
 }
 
 // The sidebar's profile choice, above the separator over the help links. It is linked to the header's profile picker:

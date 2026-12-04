@@ -2340,12 +2340,15 @@ fn twitch_status(state: State<'_, AppState>) -> Result<twitch::TwitchConnection,
     state.twitch.probe()
 }
 
-// Device-code sign-in: start returns the verification URL and user code (the
+// Device-code sign-in: start opens Twitch's activation page in the browser and
+// returns the verification URL and user code (the
 // device code stays in the backend); poll answers once per call, and on `done`
 // stores the new tokens in the Keychain.
 #[tauri::command(async)]
 fn twitch_sign_in_start(state: State<'_, AppState>) -> Result<twitch::TwitchSignInView, String> {
-    state.twitch.sign_in_start()
+    let sign_in = state.twitch.sign_in_start()?;
+    twitch::open_activation_page(&sign_in.verification_uri);
+    Ok(sign_in)
 }
 
 #[tauri::command(async)]

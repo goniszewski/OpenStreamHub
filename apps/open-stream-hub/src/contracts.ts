@@ -387,7 +387,7 @@ export interface StreamlabsConnectionView { state: StreamlabsConnectionState; me
 // the macOS Keychain as one item (null forgets them) and every reply says only whether they are set. Sign-in is the
 // device code flow (twitch_sign_in_start / twitch_sign_in_poll); the device code never reaches this side.
 export interface TwitchSettings { enabled: boolean; client_id: string }
-export interface TwitchSettingsView { settings: TwitchSettings; tokens_set: boolean }
+export interface TwitchSettingsView extends TwitchSettings { tokens_set: boolean; user_id?: string; login?: string }
 // The twitch_status reply: what "Test connection" found, with one line on what to do.
 export type TwitchConnectionState = 'off' | 'client_id_needed' | 'sign_in_needed' | 'connected' | 'token_refused' | 'different_client' | 'failed';
 export interface TwitchConnectionView { state: TwitchConnectionState; message: string }

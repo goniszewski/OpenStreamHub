@@ -40,7 +40,7 @@ import type { StarterEntry } from './StarterDialog';
 import { markStartersOffered, nextModulePrompt, profileModules, shouldOfferStarters, starters } from './starter-model';
 import { markModuleControlNoticeShown, ModuleControlNotice, moduleControlNoticeVisible, shouldShowModuleControlNotice } from './ModuleControlNotice';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { AppWindow, CheckCircle2, CircleHelp, FileText, Layers, LoaderCircle, Monitor, Moon, Redo2, RotateCcw, Save, Sun, Undo2, Usb, X } from 'lucide-react';
+import { AppWindow, CheckCircle2, CircleHelp, FileText, Layers, LoaderCircle, Monitor, Moon, Redo2, RotateCcw, Save, Sun, TriangleAlert, Undo2, Usb, X } from 'lucide-react';
 import type { DialDisplayContent, InputPermissions, KeyArtwork, LiveDevice, ObsCatalogNames, Profile, RunMode, RunningApp, ServiceModule } from './contracts';
 import { ModalDialog, SelectField } from './controls';
 import { BindingsDrawer, DeviceWorkspace } from './DevicesPage';
@@ -238,10 +238,12 @@ export default function App() {
   const hiddenBuiltIns = useHiddenBuiltIns();
   const applyEverywhere = (id: string, name: string, loaded: Promise<unknown>) => {
     setRunningBusy(true);
-    const applied = applyRunningProfile(id, name, runner.getState().runs, { setDefaultProfile: next => displaySettings.setDefaultProfile(next), switchProfile: (sessionId, next, why) => runner.switchProfile(sessionId, next, why) })
-      .catch(() => 'The profile could not be applied to the modules.');
+    // An older error must not be read as the reason this switch failed.
+    runner.dismissError();
+    const applied = applyRunningProfile(id, name, runner.getState().runs, { setDefaultProfile: next => displaySettings.setDefaultProfile(next), switchProfile: (sessionId, next, why) => runner.switchProfile(sessionId, next, why), failureReason: () => runner.getState().error })
+      .catch(() => ({ text: 'The profile could not be applied to the modules.', failed: true }));
     // After the editor's own "Loaded …" notice, so the result of the switch is the one left on screen.
-    void Promise.all([loaded, applied]).then(([, notice]) => session.setNotice(notice)).finally(() => setRunningBusy(false));
+    void Promise.all([loaded, applied]).then(([, notice]) => session.setNotice(notice.text, undefined, notice.failed ? 'error' : 'success')).finally(() => setRunningBusy(false));
   };
   // A starter made for particular apps (the terminal one) offers to switch to its profile when they come to the front.
   const offerFocusRules = (template: { profile: Profile; focusApps?: ReadonlyArray<RunningApp> } | undefined) => {
@@ -335,6 +337,7 @@ export default function App() {
   // The profile manager sheet from the header switcher, the bindings drawer under the canvas and
   // the confirmation that lets an imported profile execute actions (opened from the sheet).
   const [managerOpen, setManagerOpen] = useState(false);
+  useEffect(() => { session.openImportReview = () => setManagerOpen(true); }, [session]);
   const [bindingsOpen, setBindingsOpen] = useState(false);
   const [allowExecutionOpen, setAllowExecutionOpen] = useState(false);
   // "Switch to Test mode while editing" (on by default, kept in local storage
@@ -711,7 +714,7 @@ export default function App() {
           <small className="alert-hint">Check that the profile storage folder exists, is a real folder rather than a link, and is readable by your account{bootstrapError.storagePath ? <>: <code>{bootstrapError.storagePath}</code></> : '.'} Files in it are never changed by a failed start.</small></span>
           <button className="button compact" disabled={busy !== null} onClick={() => { void session.bootstrap(); }}><RotateCcw size={16} />Retry</button></div>}
         {error && <div className="alert error" role="alert"><CircleHelp size={19} /><span>{error}</span><button aria-label="Dismiss error" onClick={() => session.setError(null)}><X size={17} /></button></div>}
-        {notice && <div className="alert notice" role="status"><CheckCircle2 size={18} /><span>{notice}</span>{noticeAction && <button className="button compact" onClick={() => { const action = noticeAction; session.setNotice(null); action.run(); }}>{noticeAction.label}</button>}<button aria-label="Dismiss notification" onClick={() => session.setNotice(null)}><X size={17} /></button></div>}
+        {notice && <div className={`alert ${state.noticeTone === 'error' ? 'error' : 'notice'}`} role={state.noticeTone === 'error' ? 'alert' : 'status'}>{state.noticeTone === 'error' ? <TriangleAlert size={18} /> : <CheckCircle2 size={18} />}<span>{notice}</span>{noticeAction && <button className="button compact" onClick={() => { const action = noticeAction; session.setNotice(null); action.run(); }}>{noticeAction.label}</button>}<button aria-label="Dismiss notification" onClick={() => session.setNotice(null)}><X size={17} /></button></div>}
         {showControlNotice && <ModuleControlNotice runMode={runSession.editingHeld ? 'test' : display.settings.run_mode} onDismiss={() => setControlNotice(false)} />}
 
         {drawerPage && <ModuleDrawer tiles={tiles} open={drawerOpen} onToggle={() => setDrawerOpen(open => { writeDrawerOpen(webStorage(), !open); return !open; })} onPick={pickModule} />}

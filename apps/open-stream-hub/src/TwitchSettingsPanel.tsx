@@ -11,8 +11,8 @@ const noopSubscribe = () => () => {};
 const idle = () => idleTwitchSettingsState;
 const idleRunner = () => idleServiceState;
 
-export const twitchClientIdHelp = 'Open dev.twitch.tv, register your own application (any type that needs no redirect works for the device-code sign-in; no client secret is used) and paste its Client ID here. OpenStreamHub ships no Twitch client id or secret of its own.';
-export const twitchTokenNote = 'Signing in opens twitch.tv/activate in your browser with a code shown here. The OAuth tokens it returns are kept in your macOS Keychain only: never saved to a file, a profile, logs or diagnostics, never shown again here, and passed to the background helper privately over stdin, not as a command-line argument.';
+export const twitchClientIdHelp = 'At dev.twitch.tv/console, register your own application with Client Type set to Public (Twitch requires an HTTPS redirect URL, such as https://localhost; the sign-in never uses it) and paste its Client ID here. No client secret is used, and OpenStreamHub ships no Twitch app of its own.';
+export const twitchTokenNote = 'Signing in opens Twitch in your browser, where you approve the code shown here. It asks permission to send chat messages, clear chat, change chat settings and Shield Mode, play ads, change the stream title and category, add stream markers and create clips. The OAuth tokens it returns are kept in your macOS Keychain only: never saved to a file, a profile, logs or diagnostics, never shown again here, and passed to the background helper privately over stdin, not as a command-line argument.';
 
 // Settings panel for the Twitch actions (twitch_*): the user's own Twitch application Client ID and the device-code
 // sign-in whose tokens live in the Keychain. Off by default; laid out like ObsSettingsPanel and
@@ -24,10 +24,10 @@ export function TwitchSettingsPanel({ store, runner }: { store?: TwitchSettingsS
   // Only the field's own text; saved as soon as it is handed to the backend.
   const [clientId, setClientId] = useState('');
   useEffect(() => { if (store && state.desktop && !state.loaded) void store.load(); }, [store, state.desktop, state.loaded]);
-  useEffect(() => { if (state.loaded) setClientId(state.settings.settings.client_id); }, [state.loaded, state.settings.settings.client_id]);
+  useEffect(() => { if (state.loaded) setClientId(state.settings.client_id); }, [state.loaded, state.settings.client_id]);
   // Re-test while the panel is open so the chip follows the sign-in state.
   useEffect(() => {
-    if (!store || !state.desktop || !state.loaded || !state.settings.settings.enabled) return;
+    if (!store || !state.desktop || !state.loaded || !state.settings.enabled) return;
     void store.testConnection();
     const timer = setInterval(() => { void store.testConnection(); }, twitchStatusIntervalMs);
     return () => clearInterval(timer);
@@ -39,8 +39,8 @@ export function TwitchSettingsPanel({ store, runner }: { store?: TwitchSettingsS
     return () => clearInterval(timer);
   }, [store, state.signIn, state.signInStatus]);
   const off = !store || !state.desktop || state.busy || !state.loaded;
-  const { enabled, client_id: savedClientId } = state.settings.settings;
-  const { tokens_set: tokensSet } = state.settings;
+  const { enabled, client_id: savedClientId } = state.settings;
+  const { tokens_set: tokensSet, login } = state.settings;
   const submitClientId = () => {
     const value = clientId.trim();
     if (value && value !== savedClientId) void store?.setClientId(value);
@@ -63,16 +63,16 @@ export function TwitchSettingsPanel({ store, runner }: { store?: TwitchSettingsS
         ? <button type="button" className="button compact" disabled={off} onClick={() => { void store?.cancelSignIn(); }}>Cancel sign-in</button>
         : <button type="button" className="button compact" disabled={off || savedClientId === '' || state.signingIn} onClick={() => { void store?.signInStart(); }}>Sign in with Twitch</button>}
       <button type="button" className="button compact" disabled={off || !tokensSet} onClick={() => { void store?.signOut(); }}>Sign out</button>
+      {enabled && <button type="button" className="button compact" disabled={off || state.testing} onClick={() => { void store?.testConnection(); }}>{state.testing ? 'Testing…' : 'Test connection'}</button>}
     </div>
-    {state.signIn && <div className="obs-status-row" role="status">
-      <p className="fine-print">Open <code>{state.signIn.verification_uri}</code> in your browser and enter the code <code>{state.signIn.user_code}</code> (it expires in about {Math.max(1, Math.round(state.signIn.expires_in / 60))} minutes). {state.signInStatus ? twitchSignInStatusLabels[state.signInStatus] : ''}</p>
-    </div>}
-    <p className="fine-print" role="note">{tokensSet ? 'Signed in: the OAuth tokens are set and kept in your macOS Keychain. ' : 'Not signed in; the Twitch actions need a sign-in. '}{twitchTokenNote}</p>
-    {enabled && <div className="obs-status-row" role="status">
+    {enabled && <div className="obs-status-row twitch-connection" role="status">
       <span className={`obs-chip obs-chip-${state.connection?.state ?? 'unknown'}`}>{state.connection ? twitchConnectionLabels[state.connection.state] : 'Checking…'}</span>
       <span className="fine-print">{state.connection?.message ?? ''}</span>
-      <button type="button" className="button compact" disabled={off || state.testing} onClick={() => { void store?.testConnection(); }}>{state.testing ? 'Testing…' : 'Test connection'}</button>
     </div>}
+    {state.signIn && <div className="obs-status-row" role="status">
+      <p className="fine-print">Approve the sign-in in your browser. If it did not open, go to <code>{state.signIn.verification_uri}</code>. The code is <code>{state.signIn.user_code}</code> (it expires in about {Math.max(1, Math.round(state.signIn.expires_in / 60))} minutes). {state.signInStatus ? twitchSignInStatusLabels[state.signInStatus] : ''}</p>
+    </div>}
+    <p className="fine-print" role="note">{tokensSet ? `Signed in${login ? ` as ${login}` : ''}: the OAuth tokens are set and kept in your macOS Keychain. ` : 'Not signed in; the Twitch actions need a sign-in. '}{twitchTokenNote}</p>
     <p id="twitch-settings-applies" className="fine-print" role="status">{appliesNote(activeRuns)}</p>
     {!state.desktop && <p className="fine-print">Twitch needs the desktop app.</p>}
     {state.error && <div className="service-failure" role="alert"><span>{state.error}</span><button type="button" className="icon-button" aria-label="Dismiss Twitch settings error" onClick={() => store?.dismissError()}><X size={15} /></button></div>}

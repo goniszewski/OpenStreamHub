@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import fixture from '../fixtures/twitch-settings.json';
 import type { TwitchSettings, TwitchSettingsView } from './contracts';
 import { defaultTwitchSettings, isTwitchConnectionView, isTwitchSettingsView, isTwitchSignInPollView, isTwitchSignInView, twitchConnectionLabels, twitchFlags, twitchSignInStatusLabels, TwitchSettingsStore } from './twitch-settings';
 import type { TwitchSettingsState } from './twitch-settings';
@@ -9,14 +10,22 @@ const CLIENT_ID = 'abc123def456ghi789jkl012mno345pq';
 const TOKENS = 'access-s3cret\nrefresh-s3cret';
 
 describe('Twitch settings contract', () => {
+  it('accepts the replies the backend serializes (the shared fixture), signed in or not', () => {
+    for (const reply of [fixture.twitch_settings_default, fixture.set_twitch_settings_result,
+      { ...fixture.set_twitch_settings_result, tokens_set: true, user_id: '1', login: 'someone' }]) {
+      expect(isTwitchSettingsView(reply), JSON.stringify(reply)).toBe(true);
+    }
+    expect(isTwitchSignInView(fixture.twitch_sign_in_start_example)).toBe(true);
+    expect(isTwitchSignInPollView(fixture.twitch_sign_in_poll_example)).toBe(true);
+  });
+
   it('accepts only the exact settings reply shape', () => {
     expect(isTwitchSettingsView(defaultTwitchSettings)).toBe(true);
-    expect(isTwitchSettingsView({ settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: true })).toBe(true);
+    expect(isTwitchSettingsView({ enabled: true, client_id: CLIENT_ID, tokens_set: true })).toBe(true);
     for (const bad of [null, 'on', {}, { settings: { enabled: true, client_id: CLIENT_ID } },
-      { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: 'yes' },
-      { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: true, token: 'x' },
-      { enabled: true, client_id: CLIENT_ID, tokens_set: false },
-      { settings: { enabled: true, client_id: CLIENT_ID, token: 'x' }, tokens_set: false }]) {
+      { enabled: true, client_id: CLIENT_ID, tokens_set: 'yes' },
+      { enabled: true, client_id: CLIENT_ID, tokens_set: true, token: 'x' },
+      { enabled: true, client_id: CLIENT_ID, tokens_set: false, login: 1 }]) {
       expect(isTwitchSettingsView(bad), JSON.stringify(bad)).toBe(false);
     }
     expect(isTwitchConnectionView({ state: 'connected', message: 'ok' })).toBe(true);
@@ -36,10 +45,10 @@ describe('Twitch settings contract', () => {
 describe('Twitch flags', () => {
   it('mirror the Rust twitch_args rules: only when on with a client id and tokens, and never the tokens', () => {
     expect(twitchFlags(defaultTwitchSettings)).toEqual([]);
-    expect(twitchFlags({ settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: false })).toEqual([]);
-    expect(twitchFlags({ settings: { enabled: false, client_id: CLIENT_ID }, tokens_set: true })).toEqual([]);
-    expect(twitchFlags({ settings: { enabled: true, client_id: '', }, tokens_set: true })).toEqual([]);
-    expect(twitchFlags({ settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: true }))
+    expect(twitchFlags({ enabled: true, client_id: CLIENT_ID, tokens_set: false })).toEqual([]);
+    expect(twitchFlags({ enabled: false, client_id: CLIENT_ID, tokens_set: true })).toEqual([]);
+    expect(twitchFlags({ enabled: true, client_id: '', tokens_set: true })).toEqual([]);
+    expect(twitchFlags({ enabled: true, client_id: CLIENT_ID, tokens_set: true }))
       .toEqual(['--twitch-client-id', CLIENT_ID, '--twitch-token-stdin']);
   });
 });
@@ -47,10 +56,10 @@ describe('Twitch flags', () => {
 describe('TwitchSettingsStore', () => {
   it('loads and saves the switch and client id, and forgets the tokens without ever holding them', async () => {
     const calls: [string, Record<string, unknown> | undefined][] = [];
-    let stored: TwitchSettingsView = { settings: { enabled: false, client_id: '' }, tokens_set: false };
+    let stored: TwitchSettingsView = { enabled: false, client_id: '', tokens_set: false };
     const invoke = async <T,>(command: string, args?: Record<string, unknown>) => {
       calls.push([command, args]);
-      if (command === 'set_twitch_settings') stored = { settings: args!.settings as TwitchSettings, tokens_set: stored.tokens_set };
+      if (command === 'set_twitch_settings') stored = { ...(args!.settings as TwitchSettings), tokens_set: stored.tokens_set };
       if (command === 'set_twitch_tokens') stored = { ...stored, tokens_set: args!.tokens === null ? false : true };
       return stored as T;
     };
@@ -58,7 +67,7 @@ describe('TwitchSettingsStore', () => {
     expect(await store.load()).toBe(true);
     expect(await store.setEnabled(true)).toBe(true);
     expect(await store.setClientId(CLIENT_ID)).toBe(true);
-    expect(store.getState().settings).toEqual({ settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: false });
+    expect(store.getState().settings).toEqual({ enabled: true, client_id: CLIENT_ID, tokens_set: false });
     expect(await store.forgetTokens()).toBe(true);
     expect(store.getState().settings.tokens_set).toBe(false);
     expect(calls).toEqual([
@@ -74,13 +83,13 @@ describe('TwitchSettingsStore', () => {
 
   it('runs the device-code sign-in: start shows the code and URL, poll reports done and reloads the settings', async () => {
     const replies: Record<string, unknown> = {
-      twitch_settings: { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: false },
+      twitch_settings: { enabled: true, client_id: CLIENT_ID, tokens_set: false },
       twitch_sign_in_start: { user_code: 'ABCD-1234', verification_uri: 'https://www.twitch.tv/activate', expires_in: 600, interval: 5 },
       twitch_sign_in_poll: { status: 'pending', expires_in: null },
     };
     const invoke = async <T,>(command: string) => {
       if (command === 'twitch_sign_in_poll' && store.getState().signInStatus === 'pending') replies.twitch_sign_in_poll = { status: 'done', expires_in: 3600 };
-      if (command === 'twitch_settings' && (replies.twitch_sign_in_poll as { status: string }).status === 'done') replies.twitch_settings = { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: true };
+      if (command === 'twitch_settings' && (replies.twitch_sign_in_poll as { status: string }).status === 'done') replies.twitch_settings = { enabled: true, client_id: CLIENT_ID, tokens_set: true };
       return replies[command] as T;
     };
     const store = new TwitchSettingsStore(invoke, true);
@@ -100,8 +109,8 @@ describe('TwitchSettingsStore', () => {
     const failing = new TwitchSettingsStore(async () => { throw 'the Twitch settings file is unreadable'; }, true);
     expect(await failing.setEnabled(true)).toBe(false);
     expect(failing.getState().error).toContain('unreadable');
-    expect(failing.getState().settings.settings.enabled).toBe(false);
-    const odd = new TwitchSettingsStore(async <T,>() => ({ settings: { enabled: true }, tokens_set: true }) as T, true);
+    expect(failing.getState().settings.enabled).toBe(false);
+    const odd = new TwitchSettingsStore(async <T,>() => ({ enabled: true, tokens_set: true }) as T, true);
     expect(await odd.load()).toBe(false);
     const preview = new TwitchSettingsStore(async () => { throw new Error('must not be called'); }, false);
     expect(await preview.setClientId(CLIENT_ID)).toBe(false);
@@ -146,12 +155,12 @@ describe('TwitchSettingsPanel markup', () => {
     expect(markup).not.toContain(TOKENS);
   });
   it('says when a sign-in is held, shows the device code flow once started, and never shows tokens', () => {
-    const markup = renderToStaticMarkup(<TwitchSettingsPanel store={storeWith({ settings: { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: true } })} />);
+    const markup = renderToStaticMarkup(<TwitchSettingsPanel store={storeWith({ settings: { enabled: true, client_id: CLIENT_ID, tokens_set: true } })} />);
     expect(markup).toContain('Signed in: the OAuth tokens are set');
     expect(markup).toMatch(/<button type="button" class="button compact">Sign out<\/button>/);
     expect(markup).toContain('>Test connection</button>');
     const signing = renderToStaticMarkup(<TwitchSettingsPanel store={storeWith({
-      settings: { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: false },
+      settings: { enabled: true, client_id: CLIENT_ID, tokens_set: false },
       signIn: { user_code: 'ABCD-1234', verification_uri: 'https://www.twitch.tv/activate', expires_in: 600, interval: 5 },
       signInStatus: 'pending',
     })} />);
@@ -173,7 +182,7 @@ describe('Twitch connection test', () => {
     let answer: unknown = { state: 'sign_in_needed', message: 'Client ID set. Choose “Sign in with Twitch”.' };
     const store = new TwitchSettingsStore(async <T,>(command: string) => {
       if (command === 'twitch_status') return answer as T;
-      return { settings: { enabled: true, client_id: CLIENT_ID }, tokens_set: false } as T;
+      return { enabled: true, client_id: CLIENT_ID, tokens_set: false } as T;
     }, true);
     expect(await store.testConnection()).toBe(true);
     expect(store.getState().connection).toEqual(answer);

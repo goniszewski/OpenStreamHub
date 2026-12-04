@@ -40,7 +40,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -297,7 +300,7 @@ impl TwitchState {
 
     /// Saves `settings` unless they are already stored. The client id must
     /// parse even while Twitch is off. A damaged file is left alone.
-    pub fn set(&self, settings: TwitchSettings) -> Result<TwitchSettingsView, String> {
+    pub fn set(&self, mut settings: TwitchSettings) -> Result<TwitchSettingsView, String> {
         settings.client_id()?;
         let file = self.file.as_ref().map_err(Clone::clone)?;
         let previous = {
@@ -306,6 +309,12 @@ impl TwitchState {
                 .lock()
                 .map_err(|_| "Twitch settings lock is unavailable".to_string())?;
             let previous = file.load()?;
+            // The webview never sends the signed-in user: keep the stored one.
+            // Forgetting the sign-in (below) clears it.
+            if previous.client_id == settings.client_id {
+                settings.user_id = settings.user_id.or_else(|| previous.user_id.clone());
+                settings.login = settings.login.or_else(|| previous.login.clone());
+            }
             if previous != settings {
                 file.save(&settings)?;
             }
@@ -322,7 +331,7 @@ impl TwitchState {
                 .refresh_lock
                 .lock()
                 .map_err(|_| "Twitch refresh lock is unavailable".to_string())?;
-            self.forget_locked()?;
+            return self.forget_locked();
         }
         Ok(TwitchSettingsView {
             settings,
@@ -418,14 +427,11 @@ impl TwitchState {
                 &settings,
             ));
         }
-        // Heal a rotated refresh token in the vault: validate refreshes once.
-        let client = self.client(true)?;
-        let status = client.probe();
-        if matches!(
-            status,
-            TwitchStatus::TokenRefused | TwitchStatus::DifferentClient
-        ) {
-            // keep the stored pair; the panel tells the user to sign in again
+        let mut status = self.client(true)?.probe();
+        // An expired access token is renewed here, so the new pair is stored.
+        // A refused refresh signs out; the status stays "refused".
+        if status == TwitchStatus::TokenRefused && self.refresh(Instant::now()).is_ok() {
+            status = self.client(true)?.probe();
         }
         Ok(TwitchConnection::describe(
             TwitchProbe::Done(status),
@@ -542,7 +548,18 @@ impl TwitchState {
                 cooltek_sdk_service::twitch::MAX_CATEGORY_QUERY_BYTES
             ));
         }
-        self.client(true)?.list_categories(query)
+        let rejected = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&rejected);
+        let client = self
+            .client(true)?
+            .with_rejected_hook(Arc::new(move || flag.store(true, Ordering::Release)));
+        let names = client.list_categories(query);
+        // A read, so safe to repeat once with a renewed token.
+        if rejected.load(Ordering::Acquire) {
+            self.refresh(Instant::now())?;
+            return self.client(true)?.list_categories(query);
+        }
+        names
     }
 
     /// Stops a sign-in in progress; the next poll answers `cancelled`.
@@ -794,7 +811,7 @@ impl TwitchConnection {
     pub fn describe(probe: TwitchProbe, settings: &TwitchSettings) -> Self {
         let (state, message) = match probe {
             TwitchProbe::Off => ("off", "Twitch is off in OpenStreamHub Settings. Turn it on to use the Twitch actions.".to_string()),
-            TwitchProbe::NoClientId => ("client_id_needed", "Register your own application at dev.twitch.tv (any redirect-free app type works for the device flow) and paste its Client ID here.".to_string()),
+            TwitchProbe::NoClientId => ("client_id_needed", "Register your own application at dev.twitch.tv/console with Client Type Public and paste its Client ID here.".to_string()),
             TwitchProbe::SignInNeeded => ("sign_in_needed", "Client ID set. Choose “Sign in with Twitch”: you open twitch.tv/activate and type the code shown there. The tokens go to your macOS Keychain only.".to_string()),
             TwitchProbe::Done(TwitchStatus::Connected) => ("connected", "Signed in to Twitch and the token belongs to this application. The actions reach api.twitch.tv and id.twitch.tv only.".to_string()),
             TwitchProbe::Done(TwitchStatus::TokenRefused) => ("token_refused", "Twitch refused the stored tokens (revoked). Sign in with Twitch again.".to_string()),
@@ -804,6 +821,26 @@ impl TwitchConnection {
         };
         let _ = settings;
         Self { state, message }
+    }
+}
+
+/// Whether `url` is Twitch's activation page, the only address a sign-in may
+/// open by itself: the reply it comes from is not trusted to name anything else.
+fn is_activation_url(url: &str) -> bool {
+    url.len() <= 512
+        && url.bytes().all(|byte| byte.is_ascii_graphic())
+        && url
+            .strip_prefix("https://www.twitch.tv/activate")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('?'))
+}
+
+/// Opens the activation page in the default browser. Best effort: the panel
+/// shows the address and the code either way.
+pub fn open_activation_page(url: &str) {
+    if cfg!(target_os = "macos") && is_activation_url(url) {
+        let _ = std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .status();
     }
 }
 
@@ -1178,6 +1215,25 @@ mod tests {
                 .contains("sign-in is in progress")
                 || state.sign_in_poll().unwrap_err().contains("client id")
         );
+    }
+
+    #[test]
+    fn only_the_twitch_activation_page_is_opened() {
+        assert!(is_activation_url("https://www.twitch.tv/activate"));
+        assert!(is_activation_url(
+            "https://www.twitch.tv/activate?device-code=ABCD-1234"
+        ));
+        for url in [
+            "http://www.twitch.tv/activate",
+            "https://www.twitch.tv.example.com/activate",
+            "https://www.twitch.tv/activate.example",
+            "https://www.twitch.tv/activate/../settings",
+            "https://www.twitch.tv/activate?a b",
+            "file:///Applications/Calculator.app",
+            "-a",
+        ] {
+            assert!(!is_activation_url(url), "{url}");
+        }
     }
 
     #[test]

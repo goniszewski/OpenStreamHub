@@ -660,10 +660,7 @@ impl TwitchState {
                 let item = String::from_utf8_lossy(&line).into_owned();
                 // Store the pair first, then push the new access token.
                 self.set_tokens(Some(item))?;
-                *self
-                    .refreshed_at
-                    .lock()
-                    .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = Some(now);
+                self.note_refreshed(now)?;
                 if let Some(user_id) = settings.user_id.clone()
                     && let Some(push) = self.pusher.get()
                 {
@@ -678,6 +675,22 @@ impl TwitchState {
             }
             Err(RefreshError::Failed(error)) => Err(error),
         }
+    }
+
+    /// Records a refresh. What was known about the old access token's age and
+    /// expiry is dropped, so the next minute check validates the new one
+    /// instead of taking it for expiring and refreshing again.
+    fn note_refreshed(&self, now: Instant) -> Result<(), String> {
+        for (slot, value) in [
+            (&self.refreshed_at, Some(now)),
+            (&self.validated_at, None),
+            (&self.expires_at, None),
+        ] {
+            *slot
+                .lock()
+                .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = value;
+        }
+        Ok(())
     }
 
     /// The minute check: validates at the first look and then hourly, and
@@ -1091,6 +1104,20 @@ mod tests {
             assert!(!error.contains("s3cret"), "{error}");
         }
         assert!(!state.get().unwrap().tokens_set);
+    }
+
+    #[test]
+    fn a_refresh_forgets_the_old_tokens_expiry() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = TwitchState::open(Ok(directory.path()));
+        let before = Instant::now();
+        *state.validated_at.lock().unwrap() = Some(before);
+        *state.expires_at.lock().unwrap() = Some(before);
+        let now = before + Duration::from_secs(1);
+        state.note_refreshed(now).unwrap();
+        assert_eq!(*state.refreshed_at.lock().unwrap(), Some(now));
+        assert_eq!(*state.validated_at.lock().unwrap(), None);
+        assert_eq!(*state.expires_at.lock().unwrap(), None);
     }
 
     #[test]

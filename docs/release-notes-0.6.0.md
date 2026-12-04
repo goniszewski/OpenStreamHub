@@ -27,7 +27,7 @@ Twitch: twelve actions for your own channel, from chat messages and chat modes t
 
 These are built and covered by automated tests, but treat them as experimental:
 
-- **Twitch:** ads, stream markers, creating and opening clips, and renewing the sign-in after it expires (about 4 hours). Sign-in, chat messages, the four chat modes, Shield Mode, clear chat and title and category were checked on a real channel.
+- **Twitch:** stream title and category, ads, stream markers, creating and opening clips, and renewing the sign-in after it expires (about 4 hours). Sign-in, chat messages, the four chat modes, Shield Mode and clear chat were checked on a real channel.
 - **Streamlabs Desktop:** all of its actions.
 - **OBS Studio:** streaming, scenes, scene collections, profiles, filters and source visibility.
 - **Official `.mhz` files:** import and export with files from the Windows app.

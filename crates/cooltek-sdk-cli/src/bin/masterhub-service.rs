@@ -150,8 +150,7 @@ enum Command {
         /// localhost:PORT (Streamlabs' default port is 59650). Without it such
         /// an action is logged as `action_unavailable` and does nothing. Each
         /// action opens one connection, bounded to 3 s, and closes it.
-        /// Requires --streamlabs-token-stdin. Unverified against a real
-        /// Streamlabs Desktop.
+        /// Requires --streamlabs-token-stdin. Experimental.
         #[arg(long, value_parser = StreamlabsEndpoint::parse, requires = "streamlabs_token_stdin")]
         streamlabs_endpoint: Option<StreamlabsEndpoint>,
         /// Read the Streamlabs Remote Control API token from the next line of

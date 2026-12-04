@@ -35,10 +35,12 @@
 //! `POST /helix/clips?broadcaster_id=` needs `clips:edit`, fails when not
 //! live, returns `data[0].id` and `edit_url`; Search Categories
 //! `GET /helix/search/categories?query=` and Get Users `GET /helix/users`
-//! need no extra scope with a user token. NOT verified against a live
-//! account: no token was ever used, so request/response shapes come from
+//! need no extra scope with a user token. Request/response shapes come from
 //! the docs and from a static reading of the official app
-//! (`docs/research/masterhub-twitch-actions.md`).
+//! (`docs/research/masterhub-twitch-actions.md`). Sign-in, a chat message,
+//! four chat modes, Shield Mode, clear chat and title/category were checked
+//! on a real channel (4 December 2026); ads, markers, clips and token
+//! renewal are experimental.
 //!
 //! **Transport.** The crate has no TLS and no async runtime, so HTTPS goes
 //! through `/usr/bin/curl` as a bounded subprocess (the `osascript` pattern

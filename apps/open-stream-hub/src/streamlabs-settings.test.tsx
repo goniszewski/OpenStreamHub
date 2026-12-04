@@ -96,7 +96,7 @@ describe('StreamlabsSettingsPanel markup', () => {
     expect(markup).toMatch(/id="streamlabs-token"[^>]*value=""/);
     expect(markup).toContain('127.0.0.1:59650');
     expect(markup).toContain('loopback');
-    expect(markup).toContain('Not yet tested against a real Streamlabs Desktop.');
+    expect(markup).toContain('Streamlabs support is experimental.');
     expect(streamlabsTokenHelp).toContain('Settings › Remote Control');
     expect(streamlabsTokenHelp).toContain('API token');
     expect(markup).toContain(streamlabsTokenNote);

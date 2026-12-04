@@ -50,7 +50,7 @@ pub const MAX_RECORDS: usize = 1024;
 pub const MAX_HASHES: usize = 4096;
 
 /// Refusal of an Execute run of a flagged profile.
-pub const DRY_RUN_ONLY: &str = "this profile was imported (from a MasterHUB .mhz file, an app preset pack, or a JSON file that opens a terminal, runs a program or answers AI agent prompts) or derived from an import, and can run only as a dry run until you allow it to execute actions in the Profiles page";
+pub const DRY_RUN_ONLY: &str = "this profile was imported (from a MasterHUB .mhz file, an app preset pack, or a JSON file that opens a terminal, runs a program or plugin, posts a Twitch chat message or answers AI agent prompts) or derived from an import, and can run only as a dry run until you allow it to execute actions in the Profiles page";
 const RECOVERY: &str = "actions stay off until you choose \"Mark all profiles as needing review\" in the Profiles page";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,7 +258,8 @@ impl ImportedProfiles {
 /// terminal command out of steps) opens a terminal and runs a command line,
 /// runs a program (`run_program`), asks a plugin to act or to answer a check
 /// (a `plugin` action or a plugin condition of an if / else: a program the app
-/// starts that runs as the user), or writes `agent_decision` (sets, toggles or adds to it), which answers an
+/// starts that runs as the user), posts a Twitch chat message from the user's
+/// account (`twitch_chat_message`), or writes `agent_decision` (sets, toggles or adds to it), which answers an
 /// AI agent's permission prompt through `osh agent ask`. Other JSON imports
 /// stay ordinary profiles that the Execute confirmation discloses in full.
 ///
@@ -268,9 +269,11 @@ impl ImportedProfiles {
 pub fn needs_review(profile: &Profile) -> bool {
     fn reviewed_action(action: &Action) -> bool {
         match action {
-            Action::TerminalCommand { .. } | Action::RunProgram { .. } | Action::Plugin { .. } => {
-                true
-            }
+            // A Twitch message is user text posted publicly from the user's account.
+            Action::TerminalCommand { .. }
+            | Action::RunProgram { .. }
+            | Action::Plugin { .. }
+            | Action::TwitchChatMessage { .. } => true,
             Action::SetVariable { name, .. }
             | Action::ToggleVariable { name }
             | Action::AddToVariable { name, .. } => name == osh::AGENT_DECISION,
@@ -798,6 +801,18 @@ mod tests {
             },
             Action::MultiAction {
                 actions: vec![Action::ToggleMute, program],
+            },
+            // A Twitch message, on its own and as a step.
+            Action::TwitchChatMessage {
+                message: "hi".into(),
+            },
+            Action::MultiAction {
+                actions: vec![
+                    Action::ToggleMute,
+                    Action::TwitchChatMessage {
+                        message: "hi".into(),
+                    },
+                ],
             },
         ] {
             let mut flagged = plain.clone();

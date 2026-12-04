@@ -2,13 +2,13 @@ import { AppWindow, Check, ChevronDown, FolderOpen, Plus, RotateCcw, Trash2 } fr
 import { rememberAppName } from './app-names';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
-import type { BindingAction, ConditionalAction, MediaCommand, Modifier, ObsNameList, ObsMediaOp, ObsMuteOp, ObsOutputOp, ObsRecordOp, ObsReplayBufferOp, ObsSwitchOp, ProfileDirection, RunningApp, StepAction, StreamlabsVisibilityOp, SystemCommand, TerminalApp, TimerSound } from './contracts';
+import type { BindingAction, ConditionalAction, MediaCommand, Modifier, ObsNameList, ObsMediaOp, ObsMuteOp, ObsOutputOp, ObsRecordOp, ObsReplayBufferOp, ObsSwitchOp, ProfileDirection, RunningApp, StepAction, StreamlabsVisibilityOp, SystemCommand, TerminalApp, TimerSound, TwitchModeOp } from './contracts';
 import { ActionPickerField, focusTrigger } from './ActionPicker';
 import { defaultBindingAction, pickerWebStorage } from './action-picker-model';
 import { appIcons, appListKey, appOptions, appSections, closedAppList, openAppList, queryAppList, readRecentApps, recordRecentApp, triggerKey } from './app-picker-model';
 import type { AppListState } from './app-picker-model';
 import { dataUrl } from './artwork-model';
-import type { ObsStepAction, ObsStepType, RunProgramAction, StreamlabsAudioMode, StreamlabsStepAction, StreamlabsStepType, TerminalCommandAction } from './action-model';
+import type { ObsStepAction, ObsStepType, RunProgramAction, StreamlabsAudioMode, StreamlabsStepAction, StreamlabsStepType, TerminalCommandAction, TwitchStepAction, TwitchStepType } from './action-model';
 import { FlowEditor } from './FlowEditor';
 import { HotkeyField } from './key-capture';
 import { VariableActionFields } from './VariableFields';
@@ -33,7 +33,11 @@ import {
   obsSwitchOpLabels, profileDirectionLabels, streamlabsAudioLimits, streamlabsAudioMode, streamlabsAudioModeLabels, streamlabsNameIssue, streamlabsOperationLabels,
   streamlabsVisibilityOpLabels, switchObsOperation, switchStreamlabsOperation, systemLabels, terminalAppLabels, terminalCommandIssue, terminalDirectoryIssue, maxTerminalCommandBytes, maxRunProgramArgs, programArgIssue, programArgsIssue, programDashHint, programPathIssue, programVariableIssue, textIssue, timerLabelIssue, timerSeconds,
   timerSoundLabels, urlIssue, defaultStreamlabsAudioOp,
+  maxTwitchCategoryBytes, maxTwitchFollowerMinutes, maxTwitchMarkerChars, maxTwitchMessageChars, maxTwitchSlowSeconds, maxTwitchTitleChars, minTwitchSlowSeconds, twitchAdLengths,
+  twitchCategoryIssue, twitchMarkerIssue, twitchMessageIssue, twitchModeOpLabels, twitchOperationLabels, twitchTextIssue, switchTwitchOperation,
 } from './action-model';
+import type { TwitchCatalogView } from './twitch-catalog';
+import { twitchConnectionLabels } from './twitch-settings';
 
 type Change = (action: BindingAction | null, field?: string) => void;
 
@@ -185,8 +189,8 @@ function ObsNameRow({ id, label, value, entry, what, issue, onChange, onOpenList
 // listings for the OBS name fields and streamlabs Streamlabs' for its fields; without them
 // they stay plain inputs. invoke reaches the macro editor's recorder and permission checks
 // (desktop only).
-export function ActionFields({ action, fader, selectorKey, onChange, onSetUpObs, catalog, streamlabs, invoke }: {
-  action: BindingAction | null; fader: boolean; selectorKey: string; onChange: Change; onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; invoke?: Invoke;
+export function ActionFields({ action, fader, selectorKey, onChange, onSetUpObs, catalog, streamlabs, twitch, invoke }: {
+  action: BindingAction | null; fader: boolean; selectorKey: string; onChange: Change; onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; twitch?: TwitchCatalogView; invoke?: Invoke;
 }) {
   const t = useT();
   return <>
@@ -195,8 +199,8 @@ export function ActionFields({ action, fader, selectorKey, onChange, onSetUpObs,
       onAssign={type => onChange(type === null ? null : defaultBindingAction(type))} />
     {action?.type === 'volume_from_position' && <p className="fine-print">{t('actions.volumeFromPosition')}</p>}
     {action?.type === 'macro' && <MacroFields steps={action.steps} disabled={false} onChange={steps => onChange({ type: 'macro', steps }, 'macro-steps')} invoke={invoke} />}
-    {action?.type === 'conditional' && <ConditionalFields action={action} selectorKey={selectorKey} onChange={onChange} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} invoke={invoke} />}
-    {action?.type === 'multi_action' && <MultiActionFields steps={action.actions} selectorKey={selectorKey} onChange={onChange} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} invoke={invoke} />}
+    {action?.type === 'conditional' && <ConditionalFields action={action} selectorKey={selectorKey} onChange={onChange} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} twitch={twitch} invoke={invoke} />}
+    {action?.type === 'multi_action' && <MultiActionFields steps={action.actions} selectorKey={selectorKey} onChange={onChange} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} twitch={twitch} invoke={invoke} />}
     {action?.type === 'profile' && <div className="action-fields"><label htmlFor="profile-direction">{t('actions.profile.label')}</label>
       <SelectField id="profile-direction" value={action.direction} onChange={event => onChange({ type: 'profile', direction: event.target.value as ProfileDirection })}>
         {(Object.keys(profileDirectionLabels) as ProfileDirection[]).map(direction => <option key={direction} value={direction}>{profileDirectionLabels[direction]}</option>)}
@@ -207,7 +211,7 @@ export function ActionFields({ action, fader, selectorKey, onChange, onSetUpObs,
     {action?.type === 'mic_input_volume_from_position' && <p className="fine-print">{t('actions.micVolumeFromPosition')}</p>}
     {action?.type === 'obs_input_volume_from_position' && <FaderObsInputFields action={action} onChange={onChange} onSetUpObs={onSetUpObs} catalog={catalog} />}
     {action && !isFaderTemplate(action) && action.type !== 'macro' && action.type !== 'multi_action' && action.type !== 'conditional' && action.type !== 'profile' && action.type !== 'timer' && action.type !== 'terminal_command' &&
-      <StepFields prefix="" action={action} inputKey={selectorKey} onChange={(next, field) => onChange(next, field)} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} invoke={invoke} />}
+      <StepFields prefix="" action={action} inputKey={selectorKey} onChange={(next, field) => onChange(next, field)} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} twitch={twitch} invoke={invoke} />}
   </>;
 }
 
@@ -354,9 +358,9 @@ function RunProgramFields({ prefix, action, onChange }: { prefix: string; action
 
 // Numbered steps with a picker each, Remove buttons and Add step: the list a multi-action and both branches of a
 // conditional edit. `idBase` keeps the ids apart (`step-2-action` for a multi-action, `then-step-2-action` in a branch).
-function StepList({ steps, idBase, noun, minimum, maximum, selectorKey, update, onSetUpObs, catalog, streamlabs, invoke }: {
+function StepList({ steps, idBase, noun, minimum, maximum, selectorKey, update, onSetUpObs, catalog, streamlabs, twitch, invoke }: {
   steps: StepAction[]; idBase: string; noun: string; minimum: number; maximum: number; selectorKey: string; update: (next: StepAction[], field?: string) => void;
-  onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; invoke?: Invoke;
+  onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; twitch?: TwitchCatalogView; invoke?: Invoke;
 }) {
   const t = useT();
   return <>
@@ -368,7 +372,7 @@ function StepList({ steps, idBase, noun, minimum, maximum, selectorKey, update, 
           <ActionPickerField triggerId={`${prefix}action`} idPrefix={prefix} scope="step" action={step} allowDrag={false}
             onAssign={type => { if (type) update(steps.map((item, at) => at === index ? defaultBindingAction(type) as StepAction : item)); }} />
           <StepFields prefix={prefix} action={step} inputKey={`${selectorKey}:${idBase}${index}:${steps.length}`}
-            onChange={(next, field) => update(steps.map((item, at) => at === index ? next : item), field && `${prefix}${field}`)} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} invoke={invoke} />
+            onChange={(next, field) => update(steps.map((item, at) => at === index ? next : item), field && `${prefix}${field}`)} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} twitch={twitch} invoke={invoke} />
           <button type="button" className="button compact" disabled={steps.length <= minimum}
             aria-label={t('actions.steps.removeNamed', { noun: noun.toLowerCase(), number: index + 1 })} onClick={() => update(steps.filter((_, at) => at !== index))}><Trash2 size={16} />{t('actions.steps.remove')}</button>
         </li>;
@@ -379,15 +383,16 @@ function StepList({ steps, idBase, noun, minimum, maximum, selectorKey, update, 
   </>;
 }
 
-function MultiActionFields({ steps, selectorKey, onChange, onSetUpObs, catalog, streamlabs, invoke }: { steps: StepAction[]; selectorKey: string; onChange: Change; onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; invoke?: Invoke }) {
+function MultiActionFields({ steps, selectorKey, onChange, onSetUpObs, catalog, streamlabs, twitch, invoke }: { steps: StepAction[]; selectorKey: string; onChange: Change; onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; twitch?: TwitchCatalogView; invoke?: Invoke }) {
   const t = useT();
   const update = (next: StepAction[], field?: string) => onChange({ type: 'multi_action', actions: next }, field);
   return <div className="action-fields">
     <p className="fine-print">{t('actions.multi.note', { min: multiActionSteps.minimum, max: multiActionSteps.maximum })}</p>
     <StepList steps={steps} idBase="" noun={t('actions.steps.step')} minimum={multiActionSteps.minimum} maximum={multiActionSteps.maximum} selectorKey={selectorKey} update={update}
-      onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} invoke={invoke} />
+      onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} twitch={twitch} invoke={invoke} />
     {steps.some(step => step.type.startsWith('obs_')) && <ObsConnection onSetUpObs={onSetUpObs} catalog={catalog} />}
     {steps.some(step => step.type.startsWith('streamlabs_')) && <StreamlabsConnection onSetUp={onSetUpObs} catalog={streamlabs} />}
+    {steps.some(step => step.type.startsWith('twitch_')) && <TwitchConnection onSetUp={onSetUpObs} twitch={twitch} />}
   </div>;
 }
 
@@ -397,19 +402,23 @@ const flowUsesObs = (action: ConditionalAction): boolean =>
 // Whether a flow acts on Streamlabs in any step (no condition reads Streamlabs).
 const flowUsesStreamlabs = (action: ConditionalAction): boolean =>
   action.then.concat(action.else ?? []).some(step => (step.type === 'conditional' ? flowUsesStreamlabs(step) : step.type.startsWith('streamlabs_')));
+// Whether a flow acts on Twitch in any step.
+const flowUsesTwitch = (action: ConditionalAction): boolean =>
+  action.then.concat(action.else ?? []).some(step => (step.type === 'conditional' ? flowUsesTwitch(step) : step.type.startsWith('twitch_')));
 
 // If / else: tests read when the key is pressed (AND / OR groups that nest), a Then list and an Otherwise list whose steps
 // may be if / else blocks themselves. The tree, its drag-and-drop and its limits live in FlowEditor.
-function ConditionalFields({ action, selectorKey, onChange, onSetUpObs, catalog, streamlabs, invoke }: { action: ConditionalAction; selectorKey: string; onChange: Change; onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; invoke?: Invoke }) {
+function ConditionalFields({ action, selectorKey, onChange, onSetUpObs, catalog, streamlabs, twitch, invoke }: { action: ConditionalAction; selectorKey: string; onChange: Change; onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; twitch?: TwitchCatalogView; invoke?: Invoke }) {
   const t = useT();
   return <FlowEditor action={action} selectorKey={selectorKey} onChange={(next, field) => onChange(next, field)} invoke={invoke}
     render={{
-      step: ({ prefix, step, inputKey, onChange: change }) => <StepFields prefix={prefix} action={step} inputKey={inputKey} onChange={change} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} invoke={invoke} />,
+      step: ({ prefix, step, inputKey, onChange: change }) => <StepFields prefix={prefix} action={step} inputKey={inputKey} onChange={change} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} twitch={twitch} invoke={invoke} />,
       app: ({ inputId, bundleId, onChange: change }) => <LaunchAppFields inputId={inputId} bundleId={bundleId} invoke={invoke} onChange={change} label={t('actions.flow.frontApp')} inline hint={t('actions.flow.frontAppHint')} />,
     }}
-    obsNote={flowUsesObs(action) || flowUsesStreamlabs(action) ? <>
+    obsNote={flowUsesObs(action) || flowUsesStreamlabs(action) || flowUsesTwitch(action) ? <>
       {flowUsesObs(action) && <ObsConnection onSetUpObs={onSetUpObs} catalog={catalog} />}
       {flowUsesStreamlabs(action) && <StreamlabsConnection onSetUp={onSetUpObs} catalog={streamlabs} />}
+      {flowUsesTwitch(action) && <TwitchConnection onSetUp={onSetUpObs} twitch={twitch} />}
     </> : undefined} />;
 }
 
@@ -590,8 +599,8 @@ function LaunchAppFields({ inputId, bundleId, invoke, onChange, label, inline, h
     onList={next => { if (next.open && !list.open) refresh(); setList(next); }} />;
 }
 
-function StepFields({ prefix, action, inputKey, onChange, onSetUpObs, catalog, streamlabs, invoke }: {
-  prefix: string; action: StepAction; inputKey: string; onChange(action: StepAction, field?: string): void; onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; invoke?: Invoke;
+function StepFields({ prefix, action, inputKey, onChange, onSetUpObs, catalog, streamlabs, twitch, invoke }: {
+  prefix: string; action: StepAction; inputKey: string; onChange(action: StepAction, field?: string): void; onSetUpObs?: () => void; catalog?: ObsCatalogView; streamlabs?: StreamlabsCatalogView; twitch?: TwitchCatalogView; invoke?: Invoke;
 }) {
   const t = useT();
   const id = (name: string) => `${prefix}${name}`;
@@ -634,6 +643,10 @@ function StepFields({ prefix, action, inputKey, onChange, onSetUpObs, catalog, s
     case 'streamlabs_record': case 'streamlabs_stream': case 'streamlabs_studio_mode': case 'streamlabs_transition': case 'streamlabs_scene':
     case 'streamlabs_source_visibility': case 'streamlabs_audio':
       return <StreamlabsFields action={action} prefix={prefix} onChange={onChange} onSetUp={onSetUpObs} catalog={streamlabs} />;
+    case 'twitch_chat_message': case 'twitch_clear_chat': case 'twitch_emote_mode': case 'twitch_followers_mode': case 'twitch_slow_mode':
+    case 'twitch_subscriber_mode': case 'twitch_shield_mode': case 'twitch_play_ad': case 'twitch_set_stream_info':
+    case 'twitch_create_stream_marker': case 'twitch_create_clip': case 'twitch_open_last_clip':
+      return <TwitchFields action={action} prefix={prefix} onChange={onChange} onSetUp={onSetUpObs} twitch={twitch} />;
     case 'set_variable': case 'toggle_variable': case 'add_to_variable': return <VariableActionFields prefix={prefix} action={action} onChange={onChange} />;
     case 'system': return <div className="action-fields"><label htmlFor={id('system-command')}>{t('actions.system.label')}</label><SelectField id={id('system-command')} value={action.command} onChange={event => onChange({ type: 'system', command: event.target.value as SystemCommand })}>{(Object.keys(systemLabels) as SystemCommand[]).map(command => <option key={command} value={command}>{systemLabels[command]}</option>)}</SelectField><p className="fine-print">{action.command === 'screenshot' ? t('actions.system.screenshotNote') : t('actions.system.sendsNote', { keys: t(action.command === 'undo' ? 'actions.system.undoKeys' : 'actions.system.redoKeys') })}</p></div>;
   }
@@ -812,10 +825,6 @@ export function StreamlabsConnection({ onSetUp, catalog }: { onSetUp?: () => voi
   </div>;
 }
 
-// The one Streamlabs editor for the seven streamlabs_* actions, shaped like ObsFields: an
-// Operation select (keeping the scene and source names both operations share) and the chosen
-// operation's fields. The name fields are comboboxes while catalog holds Streamlabs' matching list
-// and plain inputs otherwise, as in ObsFields. The status shows once per editor: here for a
 // top-level action, and once for a multi-action or if / else with Streamlabs steps.
 export function StreamlabsFields({ action, prefix, onChange, onSetUp, catalog }: {
   action: StreamlabsStepAction; prefix: string; onChange(action: StepAction, field?: string): void; onSetUp?: () => void; catalog?: StreamlabsCatalogView;
@@ -905,5 +914,128 @@ export function StreamlabsFields({ action, prefix, onChange, onSetUp, catalog }:
     </SelectField>
     {fields}
     {prefix === '' && <StreamlabsConnection onSetUp={onSetUp} catalog={catalog} />}
+  </div>;
+}
+
+// The one Twitch connection status, shown once per editor like ObsConnection and StreamlabsConnection. The Refresh
+// press asks Twitch again (the connection status and the category list behind the category field).
+
+// The one Twitch connection status, shown once per editor like ObsConnection and StreamlabsConnection. The Refresh
+// press asks Twitch again (the connection status and the category list behind the category field).
+export function TwitchConnection({ onSetUp, twitch }: { onSetUp?: () => void; twitch?: TwitchCatalogView }) {
+  const t = useT();
+  return <div className="obs-connection" role="note">
+    <p className="fine-print">{t('actions.twitch.connects')} {onSetUp && <button type="button" className="obs-setup" onClick={onSetUp}>{t('actions.setUp')}</button>}</p>
+    {twitch && (twitch.desktop || twitch.status !== 'idle') && <div className="obs-catalog">
+      <button type="button" className="button compact" disabled={!twitch.desktop || twitch.status === 'loading'} onClick={twitch.refresh}>
+        <RotateCcw size={15} />{twitch.status === 'loading' ? t('actions.listing') : t('actions.twitch.refresh')}
+      </button>
+      {twitch.connection && <span className={`obs-chip obs-chip-${twitch.connection.state}`} title={twitch.connection.message}>{twitchConnectionLabels[twitch.connection.state]}</span>}
+      {twitch.status === 'failed' && <p className="fine-print" role="note">{t('actions.twitch.loadFailed')} {twitch.error}</p>}
+    </div>}
+    <details className="learn-more"><summary>{t('actions.learnMore')}</summary><p className="fine-print">{t('actions.twitch.learnMore')}</p></details>
+  </div>;
+}
+
+// The one Twitch editor for the twelve twitch_* actions, shaped like ObsFields and StreamlabsFields: an Operation
+// select (keeping the text fields both operations share) and the chosen operation's fields. The category field is a
+// combobox while the editor holds Twitch's category list and a plain input otherwise, as in ObsFields. The status
+// shows once per editor: here for a top-level action, and once for a multi-action or if / else with Twitch steps.
+export function TwitchFields({ action, prefix, onChange, onSetUp, twitch }: {
+  action: TwitchStepAction; prefix: string; onChange(action: StepAction, field?: string): void; onSetUp?: () => void; twitch?: TwitchCatalogView;
+}) {
+  const t = useT();
+  const modeHint = t('actions.twitch.modeHint');
+  const id = (name: string) => `${prefix}${name}`;
+  const modeOpSelect = (opId: string) => <>
+    <label className="spaced-label" htmlFor={id(opId)}>{t('actions.action')}</label>
+    <SelectField id={id(opId)} value={action.type === 'twitch_followers_mode' || action.type === 'twitch_slow_mode' || action.type === 'twitch_emote_mode' || action.type === 'twitch_subscriber_mode' || action.type === 'twitch_shield_mode' ? action.op : 'toggle'}
+      onChange={event => onChange({ ...action, op: event.target.value as TwitchModeOp } as StepAction, opId)}>
+      {(Object.keys(twitchModeOpLabels) as TwitchModeOp[]).map(op => <option key={op} value={op}>{twitchModeOpLabels[op]}</option>)}
+    </SelectField>
+    <Hint hint={modeHint}>{t('actions.twitch.modeHint')}</Hint></>;
+  let fields: ReactNode;
+  switch (action.type) {
+    case 'twitch_chat_message': {
+      const issue = twitchMessageIssue(action.message, t('actions.twitch.messageEmpty'));
+      fields = <>
+        <label htmlFor={id('twitch-message')}>{t('actions.twitch.message')}</label>
+        <textarea id={id('twitch-message')} rows={3} value={action.message} aria-invalid={!!issue} aria-describedby={issue ? id('twitch-message-error') : undefined}
+          onChange={event => onChange({ ...action, message: event.target.value }, 'twitch-message')} />
+        {issue && <p id={id('twitch-message-error')} className="field-error" role="alert">{issue}</p>}
+        <p className="fine-print">{t('actions.twitch.messageNote', { max: maxTwitchMessageChars })}</p></>;
+      break;
+    }
+    case 'twitch_clear_chat':
+      fields = <p className="fine-print">{t('actions.twitch.clearNote')}</p>;
+      break;
+    case 'twitch_emote_mode': case 'twitch_subscriber_mode': case 'twitch_shield_mode':
+      fields = modeOpSelect('twitch-mode-op');
+      break;
+    case 'twitch_followers_mode':
+      fields = <>
+        {modeOpSelect('twitch-followers-op')}
+        <label className="spaced-label" htmlFor={id('twitch-followers-minutes')}>{t('actions.twitch.followersDuration')}</label>
+        <IntegerField id={id('twitch-followers-minutes')} value={action.duration_minutes} minimum={0} maximum={maxTwitchFollowerMinutes}
+          onCommit={duration_minutes => onChange({ ...action, duration_minutes }, 'twitch-followers-minutes')} />
+        <p className="fine-print">{t('actions.twitch.followersNote', { max: maxTwitchFollowerMinutes })}</p></>;
+      break;
+    case 'twitch_slow_mode':
+      fields = <>
+        {modeOpSelect('twitch-slow-op')}
+        <label className="spaced-label" htmlFor={id('twitch-slow-seconds')}>{t('actions.twitch.slowDuration')}</label>
+        <IntegerField id={id('twitch-slow-seconds')} value={action.duration_seconds} minimum={minTwitchSlowSeconds} maximum={maxTwitchSlowSeconds}
+          onCommit={duration_seconds => onChange({ ...action, duration_seconds }, 'twitch-slow-seconds')} />
+        <p className="fine-print">{t('actions.twitch.slowNote', { min: minTwitchSlowSeconds, max: maxTwitchSlowSeconds })}</p></>;
+      break;
+    case 'twitch_play_ad':
+      fields = <>
+        <label htmlFor={id('twitch-ad-length')}>{t('actions.twitch.adLength')}</label>
+        <SelectField id={id('twitch-ad-length')} value={String(action.length_seconds)} onChange={event => onChange({ ...action, length_seconds: Number(event.target.value) }, 'twitch-ad-length')}>
+          {twitchAdLengths.map(seconds => <option key={seconds} value={seconds}>{seconds} s</option>)}
+        </SelectField>
+        <p className="fine-print">{t('actions.twitch.adNote')}</p></>;
+      break;
+    case 'twitch_set_stream_info': {
+      const titleIssue = twitchTextIssue(action.title, maxTwitchTitleChars, t('actions.twitch.titleEmpty'));
+      const category = action.category ?? '';
+      const categoryIssue = category === '' ? null : twitchCategoryIssue(category);
+      fields = <>
+        <label htmlFor={id('twitch-title')}>{t('actions.twitch.title')}</label>
+        <input id={id('twitch-title')} type="text" spellCheck={false} value={action.title} aria-invalid={!!titleIssue} aria-describedby={titleIssue ? id('twitch-title-error') : undefined}
+          onChange={event => onChange({ ...action, title: event.target.value }, 'twitch-title')} />
+        {titleIssue && <p id={id('twitch-title-error')} className="field-error" role="alert">{titleIssue}</p>}
+        <p className="fine-print">{t('actions.twitch.titleNote', { max: maxTwitchTitleChars })}</p>
+        <ObsNameRow id={id('twitch-category')} label={t('actions.twitch.category')} value={category} entry={twitch?.categories ?? null} what={t('actions.what.category')} spaced
+          issue={categoryIssue} service="Twitch"
+          onChange={value => onChange({ ...action, category: value === '' ? undefined : value }, 'twitch-category')}
+          onOpenList={() => twitch?.search(category)} />
+        <p className="fine-print">{t('actions.twitch.categoryNote', { max: maxTwitchCategoryBytes })}</p></>;
+      break;
+    }
+    case 'twitch_create_stream_marker': {
+      const issue = twitchMarkerIssue(action.description ?? '');
+      fields = <>
+        <label htmlFor={id('twitch-marker-description')}>{t('actions.twitch.markerDescription')}</label>
+        <input id={id('twitch-marker-description')} type="text" spellCheck={false} value={action.description ?? ''} aria-invalid={!!issue} aria-describedby={issue ? id('twitch-marker-error') : undefined}
+          onChange={event => onChange({ ...action, description: event.target.value === '' ? undefined : event.target.value }, 'twitch-marker-description')} />
+        {issue && <p id={id('twitch-marker-error')} className="field-error" role="alert">{issue}</p>}
+        <p className="fine-print">{t('actions.twitch.markerNote', { max: maxTwitchMarkerChars })}</p></>;
+      break;
+    }
+    case 'twitch_create_clip':
+      fields = <p className="fine-print">{t('actions.twitch.clipNote')}</p>;
+      break;
+    case 'twitch_open_last_clip':
+      fields = <p className="fine-print">{t('actions.twitch.openLastClipNote')}</p>;
+      break;
+  }
+  return <div className="action-fields">
+    <label htmlFor={id('twitch-operation')}>{t('actions.operation')}</label>
+    <SelectField id={id('twitch-operation')} value={action.type} onChange={event => onChange(switchTwitchOperation(action, event.target.value as TwitchStepType), 'twitch-operation')}>
+      {(Object.keys(twitchOperationLabels) as TwitchStepType[]).map(type => <option key={type} value={type}>{twitchOperationLabels[type]}</option>)}
+    </SelectField>
+    {fields}
+    {prefix === '' && <TwitchConnection onSetUp={onSetUp} twitch={twitch} />}
   </div>;
 }

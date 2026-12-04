@@ -11,6 +11,9 @@ import { ObsSettingsStore } from './obs-settings';
 import { ObsSettingsPanel } from './ObsSettingsPanel';
 import { StreamlabsSettingsStore } from './streamlabs-settings';
 import { StreamlabsSettingsPanel } from './StreamlabsSettingsPanel';
+import { TwitchSettingsStore } from './twitch-settings';
+import { TwitchSettingsPanel } from './TwitchSettingsPanel';
+import { TwitchCatalogStore } from './twitch-catalog';
 import { PermissionsPanel, missingPermissions } from './PermissionsPanel';
 import { AgentToolsPanel } from './AgentToolsPanel';
 import { createPluginManageStore } from './plugin-manage-store';
@@ -37,7 +40,7 @@ import type { StarterEntry } from './StarterDialog';
 import { markStartersOffered, nextModulePrompt, profileModules, shouldOfferStarters, starters } from './starter-model';
 import { markModuleControlNoticeShown, ModuleControlNotice, moduleControlNoticeVisible, shouldShowModuleControlNotice } from './ModuleControlNotice';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { AppWindow, CheckCircle2, CircleHelp, FileText, Layers, LoaderCircle, Monitor, Moon, Redo2, RotateCcw, Save, Sun, Undo2, Usb, X } from 'lucide-react';
+import { AppWindow, CheckCircle2, CircleHelp, FileText, Layers, LoaderCircle, Monitor, Moon, Redo2, RotateCcw, Save, Sun, TriangleAlert, Undo2, Usb, X } from 'lucide-react';
 import type { DialDisplayContent, InputPermissions, KeyArtwork, LiveDevice, ObsCatalogNames, Profile, RunMode, RunningApp, ServiceModule } from './contracts';
 import { ModalDialog, SelectField } from './controls';
 import { BindingsDrawer, DeviceWorkspace } from './DevicesPage';
@@ -47,6 +50,7 @@ import { ModuleDrawer } from './ModuleDrawer';
 import { HistoryMenu } from './HistoryMenu';
 import { appNamesVersion, subscribeAppNames } from './app-names';
 import { useT } from './i18n-react';
+import { QuickMapButton } from './QuickMap';
 import { SidebarNav, readNavCollapsed, writeNavCollapsed } from './SidebarNav';
 import { RunningProfile, applyRunningProfile, runningProfileValue } from './RunningProfile';
 import { BuiltInProfiles } from './BuiltInProfilesPanel';
@@ -131,7 +135,9 @@ export default function App() {
   const [obsSettings] = useState(() => new ObsSettingsStore((command, args) => invoke(command, args), desktop));
   const [streamlabsSettings] = useState(() => new StreamlabsSettingsStore((command, args) => invoke(command, args), desktop));
   const [obsCatalog] = useState(() => new ObsCatalogStore((command, args) => invoke(command, args), desktop));
+  const [twitchSettings] = useState(() => new TwitchSettingsStore((command, args) => invoke(command, args), desktop));
   const [streamlabsCatalog] = useState(() => new StreamlabsCatalogStore((command, args) => invoke(command, args), desktop));
+  const [twitchCatalog] = useState(() => new TwitchCatalogStore((command, args) => invoke(command, args), desktop));
   // The lighting the Lighting page applies, kept per unit: the rig lights its
   // art with it, and a module that appears again (a replug, or the first
   // inventory after a launch) is sent the same writes once more.
@@ -232,10 +238,12 @@ export default function App() {
   const hiddenBuiltIns = useHiddenBuiltIns();
   const applyEverywhere = (id: string, name: string, loaded: Promise<unknown>) => {
     setRunningBusy(true);
-    const applied = applyRunningProfile(id, name, runner.getState().runs, { setDefaultProfile: next => displaySettings.setDefaultProfile(next), switchProfile: (sessionId, next, why) => runner.switchProfile(sessionId, next, why) })
-      .catch(() => 'The profile could not be applied to the modules.');
+    // An older error must not be read as the reason this switch failed.
+    runner.dismissError();
+    const applied = applyRunningProfile(id, name, runner.getState().runs, { setDefaultProfile: next => displaySettings.setDefaultProfile(next), switchProfile: (sessionId, next, why) => runner.switchProfile(sessionId, next, why), failureReason: () => runner.getState().error })
+      .catch(() => ({ text: 'The profile could not be applied to the modules.', failed: true }));
     // After the editor's own "Loaded …" notice, so the result of the switch is the one left on screen.
-    void Promise.all([loaded, applied]).then(([, notice]) => session.setNotice(notice)).finally(() => setRunningBusy(false));
+    void Promise.all([loaded, applied]).then(([, notice]) => session.setNotice(notice.text, undefined, notice.failed ? 'error' : 'success')).finally(() => setRunningBusy(false));
   };
   // A starter made for particular apps (the terminal one) offers to switch to its profile when they come to the front.
   const offerFocusRules = (template: { profile: Profile; focusApps?: ReadonlyArray<RunningApp> } | undefined) => {
@@ -329,6 +337,7 @@ export default function App() {
   // The profile manager sheet from the header switcher, the bindings drawer under the canvas and
   // the confirmation that lets an imported profile execute actions (opened from the sheet).
   const [managerOpen, setManagerOpen] = useState(false);
+  useEffect(() => { session.openImportReview = () => setManagerOpen(true); }, [session]);
   const [bindingsOpen, setBindingsOpen] = useState(false);
   const [allowExecutionOpen, setAllowExecutionOpen] = useState(false);
   // "Switch to Test mode while editing" (on by default, kept in local storage
@@ -680,6 +689,7 @@ export default function App() {
         </div>
         <div className="header-actions"><span className={`device-status-pill ${deviceStatusKind}`} role="status" data-tip={deviceStatus}><Usb size={17} aria-hidden="true" />{deviceStatusKind === 'connected' && <span className="device-status-count" aria-hidden="true">{t('header.status.count', { count: connectedModules })}</span>}<span className="sr-only">{deviceStatus}</span></span>
           {focusHeader && <button type="button" className="focus-status" aria-label={focusHeader.text} data-tip={focusHeader.text} onClick={() => setManagerOpen(true)}><AppWindow size={17} aria-hidden="true" />{focusHeader.matched && <span className="focus-status-name">{focusHeader.matched}</span>}</button>}
+          <QuickMapButton profile={profile} />
           <RunHeaderControl run={runSession} />
           <div className="history-buttons" role="group" aria-label="Change history">
             <button className="icon-button" disabled={disabled || !state.canUndo} data-shortcut={hint('Z', mac)} aria-label={t('header.undo')} data-tip={withHint(state.undoLabels[0] ? t('header.undoNamed', { change: state.undoLabels[0] }) : t('header.undo'), 'Z', mac)} onClick={() => { session.undo(); }}><Undo2 size={18} /></button>
@@ -704,7 +714,7 @@ export default function App() {
           <small className="alert-hint">Check that the profile storage folder exists, is a real folder rather than a link, and is readable by your account{bootstrapError.storagePath ? <>: <code>{bootstrapError.storagePath}</code></> : '.'} Files in it are never changed by a failed start.</small></span>
           <button className="button compact" disabled={busy !== null} onClick={() => { void session.bootstrap(); }}><RotateCcw size={16} />Retry</button></div>}
         {error && <div className="alert error" role="alert"><CircleHelp size={19} /><span>{error}</span><button aria-label="Dismiss error" onClick={() => session.setError(null)}><X size={17} /></button></div>}
-        {notice && <div className="alert notice" role="status"><CheckCircle2 size={18} /><span>{notice}</span>{noticeAction && <button className="button compact" onClick={() => { const action = noticeAction; session.setNotice(null); action.run(); }}>{noticeAction.label}</button>}<button aria-label="Dismiss notification" onClick={() => session.setNotice(null)}><X size={17} /></button></div>}
+        {notice && <div className={`alert ${state.noticeTone === 'error' ? 'error' : 'notice'}`} role={state.noticeTone === 'error' ? 'alert' : 'status'}>{state.noticeTone === 'error' ? <TriangleAlert size={18} /> : <CheckCircle2 size={18} />}<span>{notice}</span>{noticeAction && <button className="button compact" onClick={() => { const action = noticeAction; session.setNotice(null); action.run(); }}>{noticeAction.label}</button>}<button aria-label="Dismiss notification" onClick={() => session.setNotice(null)}><X size={17} /></button></div>}
         {showControlNotice && <ModuleControlNotice runMode={runSession.editingHeld ? 'test' : display.settings.run_mode} onDismiss={() => setControlNotice(false)} />}
 
         {drawerPage && <ModuleDrawer tiles={tiles} open={drawerOpen} onToggle={() => setDrawerOpen(open => { writeDrawerOpen(webStorage(), !open); return !open; })} onPick={pickModule} />}
@@ -713,7 +723,7 @@ export default function App() {
             <DeviceWorkspace editor={editor} state={state} desktop={desktop} disabled={disabled} setPage={setPage} feed={feed} run={runSession} mac={mac} lighting={lightingState} pickedPath={pick.path} basePath={bases[0]?.path_hex ?? null} onPickUnit={path => moduleSelection.select(path)} />
             <BindingsDrawer open={bindingsOpen} onToggle={() => setBindingsOpen(value => !value)} profile={profile} session={session} editor={editor} disabled={disabled} />
           </div>
-          <Inspector editor={editor} session={session} state={state} disabled={disabled} desktop={desktop} invoke={desktop ? invokeCommand : undefined} setPage={setPage} catalog={obsCatalog} streamlabs={streamlabsCatalog} liveFader={deviceFeedState.live.m005s?.faders[editor.selection.control]} />
+          <Inspector editor={editor} session={session} state={state} disabled={disabled} desktop={desktop} invoke={desktop ? invokeCommand : undefined} setPage={setPage} catalog={obsCatalog} streamlabs={streamlabsCatalog} twitch={twitchCatalog} liveFader={deviceFeedState.live.m005s?.faders[editor.selection.control]} />
         </div>}
         {page === 'lighting' && <>
           <LightingPage desktop={desktop} invoke={desktop ? invokeCommand : undefined} devices={pickableModules} selection={moduleSelection} runner={runner} storage={webStorage()} lighting={lightingState} />
@@ -721,7 +731,7 @@ export default function App() {
         {page === 'demos' && <DemosPage desktop={desktop} devices={pickableModules} runtime={desktop ? demoRuntime : undefined} />}
         {page === 'compatibility' && <CompatibilityPage />}
         {page === 'about' && <AboutPage invoke={desktop ? ((command, args) => invoke(command, args)) : undefined} />}
-        {page === 'settings' && <SettingsPage mac={mac} desktop={desktop} noticesEnabled={noticesEnabled} onNoticesEnabled={on => notices.setEnabled(on)} onShowGuide={() => setGuide({ open: true, step: 0 })} storagePath={state.storagePath} themePicker={themePicker} autosave={state.autosave} onAutosave={on => { writeAutosaveSetting(webStorage(), on); session.setAutosave(on); }} display={<DisplaySettingsPanel store={displaySettings} runner={runner} profiles={state.profiles} testWhileEditing={testWhileEditing} onTestWhileEditing={on => { writeTestWhileEditingSetting(webStorage(), on); setTestWhileEditing(on); }} />} obs={<ObsSettingsPanel store={obsSettings} runner={runner} />} streamlabs={<StreamlabsSettingsPanel store={streamlabsSettings} runner={runner} />} builtIn={<BuiltInProfiles saved={state.profiles} />} startup={<StartupPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} checkPermissions={checkPermissions} onCheckPermissions={on => { writePermissionCheckSetting(webStorage(), on); setCheckPermissions(on); }} />} updates={<UpdatesPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} version={appVersion} daily={dailyUpdateCheck} onDaily={on => { writeUpdateCheckSetting(webStorage(), on); setDailyUpdateCheck(on); }} />} permissions={<PermissionsPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} />} agents={<AgentToolsPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} />} plugins={<PluginsPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} manageStore={pluginManage} />} runDetails={<ServicePanel run={runSession} />} diagnostics={<DiagnosticsPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} profile={profile} runner={runner} feed={feed} />} />}
+        {page === 'settings' && <SettingsPage mac={mac} desktop={desktop} noticesEnabled={noticesEnabled} onNoticesEnabled={on => notices.setEnabled(on)} onShowGuide={() => setGuide({ open: true, step: 0 })} storagePath={state.storagePath} themePicker={themePicker} autosave={state.autosave} onAutosave={on => { writeAutosaveSetting(webStorage(), on); session.setAutosave(on); }} display={<DisplaySettingsPanel store={displaySettings} runner={runner} profiles={state.profiles} testWhileEditing={testWhileEditing} onTestWhileEditing={on => { writeTestWhileEditingSetting(webStorage(), on); setTestWhileEditing(on); }} />} obs={<ObsSettingsPanel store={obsSettings} runner={runner} />} streamlabs={<StreamlabsSettingsPanel store={streamlabsSettings} runner={runner} />} twitch={<TwitchSettingsPanel store={twitchSettings} runner={runner} />} builtIn={<BuiltInProfiles saved={state.profiles} />} startup={<StartupPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} checkPermissions={checkPermissions} onCheckPermissions={on => { writePermissionCheckSetting(webStorage(), on); setCheckPermissions(on); }} />} updates={<UpdatesPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} version={appVersion} daily={dailyUpdateCheck} onDaily={on => { writeUpdateCheckSetting(webStorage(), on); setDailyUpdateCheck(on); }} />} permissions={<PermissionsPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} />} agents={<AgentToolsPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} />} plugins={<PluginsPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} manageStore={pluginManage} />} runDetails={<ServicePanel run={runSession} />} diagnostics={<DiagnosticsPanel desktop={desktop} invoke={(command, args) => invoke(command, args)} profile={profile} runner={runner} feed={feed} />} />}
       </main>
     </div>
     <NoticeRegion store={notices} onReview={() => { setPage('workspace'); focusWhenRendered(() => document.getElementById(serviceResumeId)); }} />

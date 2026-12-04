@@ -16,7 +16,7 @@ const types = (entries: readonly { type: PickerActionType }[]) => entries.map(en
 describe('picker catalogue', () => {
   it('covers every assignable action type exactly once', () => {
     const expected: PickerActionType[] = ['volume', 'set_volume', 'toggle_mute', 'volume_from_position', 'mic_input_volume_from_position', 'obs_input_volume_from_position', 'shortcut', 'text',
-      'launch_app', 'open_url', 'media', 'system', 'obs', 'streamlabs', 'timer', 'multi_action', 'conditional', 'macro', 'profile', 'set_variable', 'toggle_variable', 'add_to_variable',
+      'launch_app', 'open_url', 'media', 'system', 'obs', 'streamlabs', 'twitch', 'timer', 'multi_action', 'conditional', 'macro', 'profile', 'set_variable', 'toggle_variable', 'add_to_variable',
       'terminal_command', 'run_program', 'plugin'];
     expect(types(pickerEntries).sort()).toEqual([...expected].sort());
     expect(new Set(types(pickerEntries)).size).toBe(pickerEntries.length);
@@ -34,6 +34,10 @@ describe('picker catalogue', () => {
     for (const type of ['obs_scene', 'obs_filter', 'obs_profile'] as PickerActionType[]) expect(pickerEntryLabel(type)).toBe('OBS');
     expect(pickerEntryIsCurrent('obs', 'obs_filter')).toBe(true);
     expect(pickerEntryIsCurrent('obs', 'open_url')).toBe(false);
+    expect(pickerEntryLabel('twitch_chat_message')).toBe('Twitch');
+    expect(pickerEntryIsCurrent('twitch', 'twitch_play_ad')).toBe(true);
+    expect(pickerEntryIsCurrent('twitch', 'streamlabs_scene')).toBe(false);
+    expect(pickerEntryIsCurrent('streamlabs', 'twitch_clear_chat')).toBe(false);
     expect(pickerEntryIsCurrent('open_url', 'open_url')).toBe(true);
     // The same for the one Streamlabs entry and the seven streamlabs_* actions.
     expect(pickerEntryLabel('streamlabs')).toBe('Streamlabs');
@@ -92,14 +96,26 @@ describe('scope filtering', () => {
     expect(offered).toContain('toggle_mute');
     expect(offered).toContain('obs');
     expect(offered).toContain('streamlabs');
+    expect(offered).toContain('twitch');
   });
 
   it('groups the visible entries by category and drops empty groups', () => {
     const groups = pickerGroups('', 'binding');
-    expect(groups.map(group => group.label)).toEqual(['Audio', 'Keyboard', 'Apps & web', 'Media', 'System', 'OBS', 'Streamlabs', 'Timers & sequences', 'Variables', 'Navigation']);
+    expect(groups.map(group => group.label)).toEqual(['Audio', 'Keyboard', 'Apps & web', 'Media', 'System', 'OBS', 'Streamlabs', 'Twitch', 'Timers & sequences', 'Variables', 'Navigation']);
     expect(groups.find(group => group.category === 'obs')!.entries).toHaveLength(1);
     expect(groups.find(group => group.category === 'streamlabs')!.entries).toHaveLength(1);
+    expect(groups.find(group => group.category === 'twitch')!.entries).toHaveLength(1);
     expect(pickerGroups('', 'binding-fader').map(group => group.label)).toEqual(['Audio', 'OBS']);
+  });
+});
+
+describe('the Twitch entry', () => {
+  it('is one entry, offered on keys and as a sequence step, never on a fader', () => {
+    expect(types(searchPickerEntries('twitch', entriesForScope('binding')))).toEqual(['twitch']);
+    expect(types(searchPickerEntries('chat', entriesForScope('step')))).toContain('twitch');
+    expect(types(searchPickerEntries('twitch', entriesForScope('branch')))).toEqual(['twitch']);
+    expect(types(entriesForScope('binding-fader'))).not.toContain('twitch');
+    expect(defaultBindingAction('twitch')).toEqual({ type: 'twitch_clear_chat' });
   });
 });
 
@@ -125,6 +141,11 @@ describe('search', () => {
     for (const word of ['record', 'studio', 'transition', 'visibility', 'collection', 'audio', 'mute']) {
       expect(types(searchPickerEntries(word, binding))).toContain('streamlabs');
     }
+    // The single Twitch entry, findable by its operations.
+    expect(types(searchPickerEntries('twitch', binding))).toEqual(['twitch']);
+    for (const word of ['chat', 'shield', 'ad', 'clip', 'marker', 'title']) {
+      expect(types(searchPickerEntries(word, binding))).toContain('twitch');
+    }
   });
 
   it('finds nothing for nonsense and never leaks the fader action into other scopes', () => {
@@ -136,7 +157,7 @@ describe('search', () => {
 
 describe('default actions', () => {
   it('builds the same defaults the flat select built, for every type', () => {
-    for (const entry of pickerEntries) expect(defaultBindingAction(entry.type).type).toBe(entry.type === 'obs' ? 'obs_scene' : entry.type === 'streamlabs' ? 'streamlabs_scene' : entry.type);
+    for (const entry of pickerEntries) expect(defaultBindingAction(entry.type).type).toBe(entry.type === 'obs' ? 'obs_scene' : entry.type === 'streamlabs' ? 'streamlabs_scene' : entry.type === 'twitch' ? 'twitch_clear_chat' : entry.type);
     expect(defaultBindingAction('shortcut')).toEqual({ type: 'shortcut', key: 'c', modifiers: ['command'] });
     expect(defaultBindingAction('multi_action')).toEqual({ type: 'multi_action', actions: [{ type: 'toggle_mute' }, { type: 'shortcut', key: 'c', modifiers: ['command'] }] });
     expect(defaultBindingAction('profile')).toEqual({ type: 'profile', direction: 'next' });

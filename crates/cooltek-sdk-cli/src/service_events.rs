@@ -33,6 +33,13 @@ pub const PROFILE_SWITCH_UNAVAILABLE: &str =
 pub const TIMER_LIMIT_REACHED: &str =
     "at most 8 timers can run at once; this timer was not started";
 
+/// `service_end` reason for a run whose IPS module ignored the software-mode
+/// command (its report `0x03` reply was empty). The run ends at once, with an
+/// error telling the user to replug the module, and sends no hardware-mode
+/// command. Kept even though an error is present, so a supervisor can tell it
+/// from other errors.
+pub const SOFTWARE_MODE_IGNORED: &str = "software_mode_ignored";
+
 /// Why running timers were cancelled without a press.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TimerCancelReason {
@@ -235,16 +242,22 @@ pub fn execution(execute: bool) -> &'static str {
 
 /// The `service_end` record shared by replay and live sessions.
 ///
-/// A present `error` always reports the reason as `error`.
+/// A present `error` reports the reason as `error`, except for
+/// [`SOFTWARE_MODE_IGNORED`], which always carries its error.
 pub fn end_record(
     reason: &str,
     error: Option<&str>,
     summary: &LiveSummary,
     execute: bool,
 ) -> Value {
+    let reason = if error.is_some() && reason != SOFTWARE_MODE_IGNORED {
+        "error"
+    } else {
+        reason
+    };
     let mut record = json!({
         "type":"service_end", "schema_version":1,
-        "reason":if error.is_some() {"error"} else {reason}, "error":error,
+        "reason":reason, "error":error,
         "report_count":summary.report_count, "queued_report_count":summary.queued_report_count,
         "processed_report_count":summary.processed_report_count,
         "coalesced_report_count":summary.coalesced_report_count,
@@ -677,6 +690,11 @@ pub fn loggable(action: &Action) -> Value {
             "type":"streamlabs_audio",
             "source_chars":source.chars().count(),
             "op":op,
+        }),
+        // A chat message is user text: only its length is logged.
+        Action::TwitchChatMessage { message } => json!({
+            "type":"twitch_chat_message",
+            "message_chars":message.chars().count(),
         }),
         other => json!(other),
     }
@@ -1624,6 +1642,50 @@ mod tests {
             );
             assert_eq!(summary.unavailable_action_count, 1);
         }
+    }
+
+    #[test]
+    fn twitch_messages_without_a_sign_in_are_unavailable_and_log_only_their_length() {
+        struct NoTwitch;
+        impl ActionDispatcher for NoTwitch {
+            fn dispatch(&mut self, action: &Action) -> Result<(), String> {
+                panic!("{} reached the dispatcher", action.type_name())
+            }
+            fn unavailable(&self, action: &Action) -> Option<&'static str> {
+                action
+                    .uses_twitch()
+                    .then_some(cooltek_sdk_service::twitch::TWITCH_UNAVAILABLE)
+            }
+        }
+        let action = Action::TwitchChatMessage {
+            message: "private plans 🎥".into(),
+        };
+        let logged = json!({"type":"twitch_chat_message","message_chars":15});
+        assert_eq!(loggable(&action), logged);
+        let mut output = Vec::new();
+        let mut summary = LiveSummary::default();
+        process_work(
+            action_work(action),
+            &mut NoTwitch,
+            &mut output,
+            &AtomicBool::new(false),
+            true,
+            true,
+            true,
+            &mut TimerTable::default(),
+            0,
+            &mut summary,
+        )
+        .unwrap();
+        assert!(!String::from_utf8_lossy(&output).contains("private"));
+        let records = records(&output);
+        assert_eq!(records[2]["type"], "action_unavailable", "{records:?}");
+        assert_eq!(records[2]["action"], logged);
+        assert_eq!(
+            records[2]["reason"],
+            cooltek_sdk_service::twitch::TWITCH_UNAVAILABLE
+        );
+        assert_eq!(summary.unavailable_action_count, 1);
     }
 
     #[test]

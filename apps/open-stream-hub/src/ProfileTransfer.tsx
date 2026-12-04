@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { Check, Copy, FileArchive, FileDown, FileUp } from 'lucide-react';
+import { Check, Copy, FileArchive, FileDown, FileOutput, FileUp } from 'lucide-react';
 import { formatBytes } from './diagnostics';
 import { ImportError, isMhzFileName, readImportFile, readMhzFile } from './profile-library';
 import type { ProfileSession, SessionState } from './profile-session';
@@ -65,6 +65,7 @@ export function ProfileTransfer({ session, state, disabled, mac }: { session: Pr
     <div className="profile-actions">
       <button className="button" disabled={disabled} data-shortcut={hint('D', mac)} title={withHint(t('transfer.duplicateTip'), 'D', mac)} onClick={() => session.requestDuplicate()}><Copy size={17} />{t('transfer.duplicate')}</button>
       <button className="button" disabled={disabled} title={t('transfer.exportTip')} onClick={() => { setCopy(null); void session.exportProfile(); }}><FileDown size={17} />{t('transfer.export')}</button>
+      <button className="button" disabled={disabled} title={t('transfer.mhzExportTip')} onClick={() => { setCopy(null); void session.exportMhz(); }}><FileOutput size={17} />{t('transfer.mhzExport')}</button>
       <button className="button" disabled={disabled} title={t('transfer.importTip')} onClick={() => input.current?.click()}><FileUp size={17} />{t('transfer.import')}</button>
       <input ref={input} type="file" accept=".json,application/json" className="sr-only" tabIndex={-1} aria-label={t('transfer.importLabel')} disabled={disabled}
         onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void importFile(session, file); }} />

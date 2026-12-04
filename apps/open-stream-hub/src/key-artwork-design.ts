@@ -202,6 +202,7 @@ const actionSuggestions: Partial<Record<BindingAction['type'], string[]>> = {
   obs_source_visibility: ['eye', 'eye-off'], obs_scene_collection: ['layers'], obs_profile: ['arrow-left-right'],
   streamlabs_scene: ['clapperboard'], streamlabs_record: ['circle'], streamlabs_stream: ['radio', 'cast'], streamlabs_studio_mode: ['columns-2'],
   streamlabs_transition: ['film', 'arrow-left-right'], streamlabs_source_visibility: ['eye', 'eye-off'], streamlabs_audio: ['volume-2', 'mic-off'],
+  twitch_chat_message: ['message-circle', 'type'],
 };
 const commandSuggestions: Record<string, string[]> = {
   play_pause: ['play', 'pause'], next_track: ['skip-forward'], previous_track: ['skip-back'], stop: ['square'],

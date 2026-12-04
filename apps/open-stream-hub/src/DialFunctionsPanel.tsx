@@ -7,6 +7,8 @@ import { useObsCatalog } from './obs-catalog';
 import type { ObsCatalogStore } from './obs-catalog';
 import { useStreamlabsCatalog } from './streamlabs-catalog';
 import type { StreamlabsCatalogStore } from './streamlabs-catalog';
+import { useTwitchCatalog } from './twitch-catalog';
+import type { TwitchCatalogStore } from './twitch-catalog';
 import {
   addDialFunction, deleteDialFunction, dialBindingAt, dialFunctionGestures, dialFunctionNameIssue, dialSerialIssue,
   editDialBinding, flatDialBindings, maxDialFunctionNameBytes, maxDialFunctions, moveDialFunction, moveFlatDialBindings,
@@ -80,13 +82,14 @@ export function flatBindingOutcomes(flat: ReturnType<typeof flatDialBindings>, f
   ].filter(Boolean);
 }
 
-export function DialFunctionsPanel({ profile, session, state, disabled, initialSelected = 0, setPage, catalog: catalogStore, streamlabs: streamlabsStore, invoke }: {
-  profile: Profile; session: ProfileSession; state: SessionState; disabled: boolean; initialSelected?: number; setPage?: (page: Page) => void; catalog?: ObsCatalogStore; streamlabs?: StreamlabsCatalogStore;
+export function DialFunctionsPanel({ profile, session, state, disabled, initialSelected = 0, setPage, catalog: catalogStore, streamlabs: streamlabsStore, twitch: twitchStore, invoke }: {
+  profile: Profile; session: ProfileSession; state: SessionState; disabled: boolean; initialSelected?: number; setPage?: (page: Page) => void; catalog?: ObsCatalogStore; streamlabs?: StreamlabsCatalogStore; twitch?: TwitchCatalogStore;
   // The desktop backend, for the app pickers of Open app and the front-app test (absent in the browser preview).
   invoke?: Invoke;
 }) {
   const catalog = useObsCatalog(catalogStore);
   const streamlabs = useStreamlabsCatalog(streamlabsStore);
+  const twitch = useTwitchCatalog(twitchStore);
   const functions = profile.dial_functions ?? [];
   const [chosen, setChosen] = useState(initialSelected);
   const [gesture, setGesture] = useState<DialGesture>('right');
@@ -129,7 +132,7 @@ export function DialFunctionsPanel({ profile, session, state, disabled, initialS
           {playButton(row.gesture, row.label)}
         </div>
         {row.gesture === gesture && <fieldset disabled={disabled || !!serialIssue}>
-          <ActionFields action={binding?.action ?? null} fader={false} selectorKey={`dial:${selected}:${gesture}:${serial}`} onSetUpObs={setPage ? () => setPage('settings') : undefined} catalog={catalog} streamlabs={streamlabs} invoke={invoke} onChange={(action, field) => {
+          <ActionFields action={binding?.action ?? null} fader={false} selectorKey={`dial:${selected}:${gesture}:${serial}`} onSetUpObs={setPage ? () => setPage('settings') : undefined} catalog={catalog} streamlabs={streamlabs} twitch={twitch} invoke={invoke} onChange={(action, field) => {
             if (action?.type === 'volume_from_position' || action?.type === 'mic_input_volume_from_position') { session.setError('Dial functions cannot follow a fader position.'); return; }
             run(latest => editDialBinding(latest, selected, gesture, serial, action as Action | null), field && `dial:${field}:${selected}:${gesture}:${serial}`);
           }} />

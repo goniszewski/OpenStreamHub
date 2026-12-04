@@ -365,6 +365,60 @@ fn visit(action: &Action, set: &mut BTreeSet<String>) {
         Action::StreamlabsAudio { source, op } => {
             set.insert(format!("streamlabs_audio\0{source}\0{op:?}"));
         }
+        // Twitch actions are the first that leave this Mac: every item
+        // names the host it talks to (api.twitch.tv for Helix, clips.twitch.tv
+        // for the clip URL twitch_open_last_clip opens), so the first-enable
+        // dialog can name them. User text is part of the item, as for `text`.
+        Action::TwitchChatMessage { message } => {
+            set.insert(format!("twitch_chat_message\0{message}\0api.twitch.tv"));
+        }
+        Action::TwitchClearChat => {
+            set.insert("twitch_clear_chat\0api.twitch.tv".into());
+        }
+        Action::TwitchEmoteMode { op } => {
+            set.insert(format!("twitch_emote_mode\0{op:?}\0api.twitch.tv"));
+        }
+        Action::TwitchFollowersMode {
+            op,
+            duration_minutes,
+        } => {
+            set.insert(format!(
+                "twitch_followers_mode\0{op:?}\0{duration_minutes}\0api.twitch.tv"
+            ));
+        }
+        Action::TwitchSlowMode {
+            op,
+            duration_seconds,
+        } => {
+            set.insert(format!(
+                "twitch_slow_mode\0{op:?}\0{duration_seconds}\0api.twitch.tv"
+            ));
+        }
+        Action::TwitchSubscriberMode { op } => {
+            set.insert(format!("twitch_subscriber_mode\0{op:?}\0api.twitch.tv"));
+        }
+        Action::TwitchShieldMode { op } => {
+            set.insert(format!("twitch_shield_mode\0{op:?}\0api.twitch.tv"));
+        }
+        Action::TwitchPlayAd { length_seconds } => {
+            set.insert(format!("twitch_play_ad\0{length_seconds}\0api.twitch.tv"));
+        }
+        Action::TwitchSetStreamInfo { title, category } => {
+            set.insert(format!(
+                "twitch_set_stream_info\0{title}\0{category:?}\0api.twitch.tv"
+            ));
+        }
+        Action::TwitchCreateStreamMarker { description } => {
+            set.insert(format!(
+                "twitch_create_stream_marker\0{description:?}\0api.twitch.tv"
+            ));
+        }
+        Action::TwitchCreateClip => {
+            set.insert("twitch_create_clip\0api.twitch.tv".into());
+        }
+        Action::TwitchOpenLastClip => {
+            set.insert("twitch_open_last_clip\0clips.twitch.tv".into());
+        }
     }
 }
 
@@ -627,6 +681,19 @@ mod tests {
             &profile(vec![Action::ObsTransition]),
             &profile(vec![Action::StreamlabsTransition])
         ));
+    }
+
+    #[test]
+    fn a_new_twitch_message_is_an_addition() {
+        let message = |text: &str| {
+            profile(vec![Action::TwitchChatMessage {
+                message: text.into(),
+            }])
+        };
+        let held = message("Be right back");
+        assert!(!adds_capabilities(&held, &held));
+        assert!(adds_capabilities(&held, &message("Something else")));
+        assert!(adds_capabilities(&profile(vec![]), &held));
     }
 
     #[test]

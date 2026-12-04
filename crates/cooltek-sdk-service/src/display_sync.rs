@@ -152,7 +152,7 @@ pub enum TileIcon {
     Sequence,
     /// Switch profile.
     Profile,
-    /// Any OBS or Streamlabs action (a clapperboard).
+    /// Any OBS, Streamlabs or Twitch action (a clapperboard).
     Obs,
 }
 
@@ -185,6 +185,7 @@ impl TileIcon {
             | Action::TerminalCommand { .. }
             | Action::RunProgram { .. }
             | Action::Plugin { .. } => Self::Application,
+            // A chat message is text the user wrote, sent elsewhere.
             Action::Text { .. } => Self::Text,
             Action::MultiAction { .. }
             | Action::Conditional { .. }
@@ -219,7 +220,21 @@ impl TileIcon {
             | Action::StreamlabsTransition
             | Action::StreamlabsScene { .. }
             | Action::StreamlabsSourceVisibility { .. }
-            | Action::StreamlabsAudio { .. } => Self::Obs,
+            | Action::StreamlabsAudio { .. }
+            // Twitch drives the same kind of streaming service: the same
+            // picture as every OBS and Streamlabs action, with no live state.
+            | Action::TwitchChatMessage { .. }
+            | Action::TwitchClearChat
+            | Action::TwitchEmoteMode { .. }
+            | Action::TwitchFollowersMode { .. }
+            | Action::TwitchSlowMode { .. }
+            | Action::TwitchSubscriberMode { .. }
+            | Action::TwitchShieldMode { .. }
+            | Action::TwitchPlayAd { .. }
+            | Action::TwitchSetStreamInfo { .. }
+            | Action::TwitchCreateStreamMarker { .. }
+            | Action::TwitchCreateClip
+            | Action::TwitchOpenLastClip => Self::Obs,
             Action::Shortcut { .. } => Self::Generic,
         }
     }
@@ -1607,20 +1622,25 @@ mod tests {
     }
 
     #[test]
-    fn obs_and_streamlabs_actions_share_the_streaming_picture() {
+    fn obs_streamlabs_and_twitch_actions_share_the_streaming_picture() {
         // The editor's preview (`tileIconOf` in key-face.ts) checks the same
         // rule against the same shared fixture.
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/actions.json")).unwrap();
         let mut streamlabs = 0;
+        let mut twitch = 0;
         for json in fixture["valid"].as_array().unwrap() {
             let action: Action = serde_json::from_value(json.clone()).unwrap();
             let kind = json["type"].as_str().unwrap();
-            let streaming = kind.starts_with("obs_") || kind.starts_with("streamlabs_");
+            let streaming = kind.starts_with("obs_")
+                || kind.starts_with("streamlabs_")
+                || kind.starts_with("twitch_");
             streamlabs += usize::from(kind.starts_with("streamlabs_"));
+            twitch += usize::from(kind.starts_with("twitch_"));
             assert_eq!(TileIcon::of(&action) == TileIcon::Obs, streaming, "{json}");
         }
         assert!(streamlabs >= 7, "every Streamlabs action is in the fixture");
+        assert!(twitch >= 12, "every Twitch action is in the fixture");
         assert_eq!(
             TileIcon::of(&Action::StreamlabsAudio {
                 source: "Mic".into(),

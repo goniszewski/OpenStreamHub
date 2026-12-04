@@ -245,7 +245,7 @@ pub fn full_profile() -> Value {
         tile(3, "previous-page", json!({})),
         tile(4, "lighting-effect", json!({"dropdownOption": 3})),
         tile(5, "record-start-stop", json!({})),
-        tile(6, "chat-message", json!({"content": "hello chat"})),
+        tile(6, "chat-message", json!({"twitchMessage": "hello chat"})),
         tile(7, "discord-mute", json!({})),
         tile(8, "streamlabs-record", json!({})),
         tile(9, "ctrl-scenes", json!({})),
@@ -463,7 +463,14 @@ fn every_mapped_action_type_is_converted_and_every_unbound_type_is_reported() {
     let second = profile.keypad.as_ref().unwrap().page("page2").unwrap();
     assert_eq!(second.slots[0], None);
     assert_eq!(bound(&profile, "page2", 14), Some(key(vec![], "b")));
-    for index in 1..14 {
+    assert_eq!(
+        bound(&profile, "page2", 6),
+        Some(Action::TwitchChatMessage {
+            message: "hello chat".into()
+        }),
+        "page2 key 6"
+    );
+    for index in [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13] {
         assert_eq!(bound(&profile, "page2", index), None, "page2 key {index}");
     }
     // The empty placeholder keypad was skipped for the one with tiles.
@@ -723,7 +730,6 @@ fn serials_paths_and_secrets_never_reach_the_profile_or_the_report() {
         "C:\\",
         "AppData",
         "song.mp3",
-        "hello chat",
     ] {
         assert!(
             !text.to_lowercase().contains(&secret.to_lowercase()),

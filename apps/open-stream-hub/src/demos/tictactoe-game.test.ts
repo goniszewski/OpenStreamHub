@@ -44,6 +44,8 @@ describe('tic-tac-toe on the keys', () => {
     expect(press(game, board[taken], never)).toBe(game);
   });
 
+  // Exhaustive over every opening pair, so it gets the longest deadline: a slow
+  // runner must not drop it (same rule as the busy-plugin presses).
   it('never loses on the hard level, whatever the person plays', () => {
     const play = (order: number[]) => {
       let game = newGame();
@@ -55,7 +57,7 @@ describe('tic-tac-toe on the keys', () => {
       // The person plays X: every game ends with no win for the person.
       expect(game.score.X).toBe(0);
     }
-  });
+  }, 20_000);
 
   it('switches level and opponent from the keys, starts the score over, and exits', () => {
     const game = press(newGame(), keys.level);

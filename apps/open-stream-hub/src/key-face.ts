@@ -37,13 +37,15 @@ export function tileIconOf(action?: BindingAction): TileIcon {
     case 'open_url': return 'web';
     // A terminal session opens an app window, and a program is an app without one: both read as a launch (TileIcon::of).
     case 'launch_app': case 'terminal_command': case 'run_program': case 'plugin': return 'application';
+    // A chat message is text the user wrote, sent elsewhere (TileIcon::of).
     case 'text': return 'text';
     case 'multi_action': case 'conditional': case 'macro': return 'sequence';
     case 'profile': return 'profile';
     case 'timer': return 'timer';
     case 'shortcut': return 'generic';
-    // Streamlabs drives the same kind of streaming app, so streamlabs_* shares the OBS picture, as in TileIcon::of.
-    default: return action.type.startsWith('obs_') || action.type.startsWith('streamlabs_') ? 'obs' : 'generic';
+    // Streamlabs and Twitch drive the same kind of streaming service, so streamlabs_* and twitch_* share the OBS
+    // picture, as in TileIcon::of.
+    default: return action.type.startsWith('obs_') || action.type.startsWith('streamlabs_') || action.type.startsWith('twitch_') ? 'obs' : 'generic';
   }
 }
 

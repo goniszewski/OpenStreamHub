@@ -58,6 +58,15 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3);
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 /// Largest accepted OBS WebSocket password, in UTF-8 bytes.
 pub const MAX_PASSWORD_BYTES: usize = 1024;
+/// The answer to an action run after the app turned OBS off while the run lives.
+pub const OBS_DISABLED: &str = "OBS was turned off in OpenStreamHub while this run was active; no action was taken (start the profile again to use OBS)";
+
+/// The `obs_disable` control request: the app's way to stop a running
+/// service from contacting OBS once the user turned OBS off.
+pub fn disable_request() -> Value {
+    json!({"type": "obs_disable"})
+}
+
 /// `action_unavailable` reason for an `obs_scene` action in a run without an
 /// OBS endpoint.
 pub const OBS_UNAVAILABLE: &str = "OBS is not configured for this run (turn on OBS in OpenStreamHub Settings, or pass --obs-endpoint); no action was taken";
@@ -272,6 +281,8 @@ pub struct ObsClient {
     password: Option<ObsPassword>,
     timeout: Duration,
     cancellation: Option<Arc<AtomicBool>>,
+    /// Set by `obs_disable`; shared by every clone and checked before each connection.
+    disabled: Arc<AtomicBool>,
 }
 
 impl ObsClient {
@@ -282,7 +293,19 @@ impl ObsClient {
             password,
             timeout: DEFAULT_TIMEOUT,
             cancellation: None,
+            disabled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Stops this run (and every clone of the client) from connecting to OBS
+    /// again: the app turned OBS off while it lives.
+    pub fn disable(&self) {
+        self.disabled.store(true, Ordering::Release);
+    }
+
+    /// Whether [`ObsClient::disable`] was called.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled.load(Ordering::Acquire)
     }
 
     /// Shortens the per-action deadline; it never exceeds [`DEFAULT_TIMEOUT`].
@@ -370,6 +393,9 @@ impl ObsClient {
         &self,
         script: impl FnOnce(&mut ObsSession<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
+        if self.is_disabled() {
+            return Err(OBS_DISABLED.into());
+        }
         let deadline = Instant::now() + self.timeout;
         let mut connection =
             Connection::open(OBS, self.endpoint, deadline, self.cancellation.clone())
@@ -1950,6 +1976,17 @@ mod tests {
             password.map(|password| ObsPassword::new(password.into()).unwrap()),
         )
         .with_timeout(FAST)
+    }
+
+    #[test]
+    fn a_disabled_client_never_connects_and_every_clone_is_disabled() {
+        // Nothing listens on this port: a connection attempt would say so.
+        let obs = client(ObsEndpoint::new("127.0.0.1", 1).unwrap(), None);
+        let clone = obs.clone();
+        obs.disable();
+        assert!(clone.is_disabled());
+        let error = clone.run(&Action::ObsTransition).unwrap_err();
+        assert_eq!(error, OBS_DISABLED);
     }
 
     fn assert_no_secret(text: &str) {

@@ -1,8 +1,9 @@
-//! Where the OBS WebSocket password, the Streamlabs API token and plugin
-//! secrets are kept between launches: the macOS Keychain, as one generic
-//! password item each for this app ([`OBS_PASSWORD`], [`STREAMLABS_TOKEN`],
-//! [`Item::plugin_secret`]: the same service name, separate accounts). Never a
-//! file, a profile, a log or an argument.
+//! Where the OBS WebSocket password, the Streamlabs API token, the Twitch
+//! tokens and plugin secrets are kept between launches: the macOS Keychain,
+//! as one generic password item each for this app ([`OBS_PASSWORD`],
+//! [`STREAMLABS_TOKEN`], [`twitch_tokens`], [`Item::plugin_secret`]: the same
+//! service name, separate accounts). Never a file, a profile, a log or an
+//! argument.
 //!
 //! Errors say what failed, never the secret. A Keychain that is locked,
 //! denied or missing makes the vault report an error; the app then falls back
@@ -65,6 +66,14 @@ pub const OBS_PASSWORD: Item = Item {
 pub const STREAMLABS_TOKEN: Item = Item {
     account: Cow::Borrowed("streamlabs-api-token"),
     what: Cow::Borrowed("Streamlabs token"),
+};
+
+/// The Twitch OAuth tokens: one item holding the access token, a newline and
+/// the refresh token (both are alphanumeric, so the line is unambiguous).
+#[cfg(all(target_os = "macos", not(test)))]
+pub const TWITCH_TOKENS: Item = Item {
+    account: Cow::Borrowed("twitch-oauth-tokens"),
+    what: Cow::Borrowed("Twitch tokens"),
 };
 
 /// A place to keep one password between launches.

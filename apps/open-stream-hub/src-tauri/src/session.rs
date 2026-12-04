@@ -61,6 +61,19 @@
 //! shown once. A module that is merely not available yet (the service could
 //! not find its path or HIDAPI could not open it) keeps the retry. A module
 //! another program holds open (`IN_USE`) is a refusal too, never a retry.
+//! A keypad or dial that ignored the software-mode command (it was sent a
+//! feature read while in hardware mode, such as `masterhub-diag dial info` or
+//! another program's query; a plain hand-back by Stop, Quit or a Lighting
+//! reset does not do this) is not retried on a timer either. The session re-enumerates the module's USB
+//! device once (`Runner::reenumerate`, a software replug, macOS only) and waits
+//! up to `REENUMERATE_TIMEOUT_MS` for it to come back on a new path; the same
+//! start attempt then continues, without a confirmation or a crash count. If
+//! the re-enumeration fails or is unavailable, the module does not come back
+//! in time, or it ignores the command again, the session waits, showing
+//! `SOFTWARE_MODE_IGNORED`, until a replug (the module comes back on another
+//! path, or goes away and returns), a wake (or the end of a demo), which
+//! gives it one new try, or Stop then Start (Start alone is refused while the
+//! session exists).
 //!
 //! Automatic starts: while module control is `App`, the driver itself starts
 //! a session on every connected control module (M4315, M131E, M003K, M005S
@@ -84,7 +97,7 @@ use crate::{
     feed::LiveDevice,
     import_flags::ExecutionGuard,
     power::PowerEvent,
-    service::{self, StartRequest},
+    service::{self, StartRequest, StopKind},
 };
 use cooltek_sdk_service::{Profile, ProfileDirection, ServiceModule};
 use serde::Serialize;
@@ -160,6 +173,13 @@ pub const PROFILE_STEP_DEBOUNCE_MS: u64 = 500;
 pub const AUTO_RETRY_COOLDOWN_MS: u64 = 30_000;
 /// How often a live automatic session re-reads module control (`tick`).
 pub const MODULE_CONTROL_CHECK_MS: u64 = 10_000;
+
+/// How long a session waits for a module it re-enumerated to come back before it asks for a replug. Measured: about
+/// 0.2 s, plus up to a second for the inventory watcher to see it.
+pub const REENUMERATE_TIMEOUT_MS: u64 = 5_000;
+
+/// How long a session waits after a module it re-enumerated came back before it starts the run on it.
+pub const REENUMERATE_SETTLE_MS: u64 = 300;
 
 /// Restart delay for crash attempt `attempt` (1-based): 1 s, 2 s, 4 s, 8 s, 8 s.
 pub fn backoff_ms(attempt: u32) -> u64 {
@@ -303,6 +323,10 @@ pub enum Event {
     /// An in-place mode switch was not accepted by the process (it did not answer, refused, or is gone): the
     /// switch is made the old way, by restarting the process in the new mode.
     ModeSwitchFailed,
+    /// The re-enumeration requested by `Action::Reenumerate` failed (or is unavailable on this platform).
+    ReenumerateFailed {
+        error: String,
+    },
     /// The running process took the stored request's new profile in place: the profile generation moves on, and
     /// nothing is interrupted.
     ProfileApplied {
@@ -322,14 +346,23 @@ pub enum Event {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// SIGINT path of `Services::stop`; the service restores hardware mode.
+    /// `Services::stop_as`: `Blank` (SIGINT) for a stop that restarts the run later, so a software-mode run blanks
+    /// its screens and stays in software mode (`--blank-on-stop`); `HandBack` (stdin closed) for the user's stops, so
+    /// the built-in animation returns. Other runs just end either way.
     StopService {
         service_id: String,
+        /// `HandBack` for the user's stops (the built-in animation returns), `Blank` for the stops that restart.
+        kind: StopKind,
     },
     /// Start the original request again on `path_hex`.
     StartService {
         path_hex: String,
         execute: bool,
+    },
+    /// Re-enumerate the USB device of the module at `path_hex`. A failure comes back as
+    /// `Event::ReenumerateFailed`.
+    Reenumerate {
+        path_hex: String,
     },
     /// Switch the running process between executing and only logging, in place. A failure comes back as
     /// `Event::ModeSwitchFailed`.
@@ -380,6 +413,12 @@ pub struct Session {
     /// the next respawn, which then starts executing; an interruption after
     /// that asks again.
     pending_confirm: bool,
+    /// A saved edit added capabilities the confirmed run did not cover: the
+    /// next respawn waits in `needs_confirmation` instead of executing,
+    /// exactly like a user-started session. Cleared by a resume, or by a
+    /// later swap (a save adding nothing, or a rule/key switch) that replaces
+    /// the profile wholesale.
+    unconfirmed_additions: bool,
     /// Number of profile switches so far.
     profile_generation: u64,
     profile_id: Option<String>,
@@ -396,6 +435,30 @@ pub struct Session {
     /// The running process takes mode switches over its control channel, so a switch changes it in place instead of
     /// restarting it. Set when the process is ready, from what the runner supports; false in every other state.
     live_control: bool,
+    /// The last process ended because the module ignored the software-mode command. No process starts on the
+    /// path it was seen at until the module is replugged (seen on another path, or gone), or an interruption
+    /// (`interrupt`) allows one new try.
+    awaits_replug: bool,
+    /// The app re-enumerated the module after it ignored the software-mode command, and waits for it to come back.
+    reenumeration: Option<Reenumeration>,
+    /// A re-enumeration was used for the current start attempt, so a second ignored command asks for a replug.
+    /// Cleared by an exit for any other reason and by an interruption.
+    reenumerated: bool,
+    /// The module came back after the app's own re-enumeration, and no run on it has written `service_start` yet.
+    /// A run that fails before that (the service's own enumeration lagging, a HIDAPI open error) is retried with the
+    /// usual backoff but stays the same start attempt: no new confirmation, and no second re-enumeration.
+    reenumerated_start: bool,
+}
+
+/// A module the session re-enumerated, until it comes back.
+#[derive(Clone, Debug, PartialEq)]
+struct Reenumeration {
+    /// The path the module ignored the command on.
+    from: String,
+    /// The module was seen gone from the inventory since.
+    gone: bool,
+    /// When the session gives up and asks for a replug (monotonic ms).
+    deadline_ms: u64,
 }
 
 fn blank_to_none(serial: Option<&str>) -> Option<String> {
@@ -479,6 +542,26 @@ const IN_USE_ERRORS: [&str; 2] = ["0xe00002c5", "exclusive access"];
 /// for a notice.
 pub const IN_USE: &str = "Another program is using this module. Quit it, then reconnect the module or start the profile again.";
 
+/// The session detail for a keypad or dial that ignored the software-mode
+/// command. The service says the same in its own words.
+pub const SOFTWARE_MODE_IGNORED: &str = "The module did not take the request to let OpenStreamHub drive its screen: it is in its built-in mode and keeps it until it is reset. Unplug the module and plug it back in; the session then starts again on its own (Stop then Start does not help without the replug).";
+
+/// The session detail while the app re-enumerates a module that ignored the software-mode command. Not an error:
+/// the module was sent a feature read while in its built-in mode (by a diagnostic tool or another program), and the
+/// re-enumeration resets it.
+pub const REENUMERATING: &str = "The module was in its built-in mode, so OpenStreamHub reset its USB connection; it reconnects in a moment.";
+
+/// What the replug detail adds when the re-enumeration itself failed.
+pub const REENUMERATE_FAILED: &str = "resetting its USB connection did not work";
+
+/// Whether the process ended because its module ignored the software-mode
+/// command (the service's error names it).
+fn software_mode_ignored(stderr_tail: &str) -> bool {
+    last_line(stderr_tail).is_some_and(|line| {
+        line.contains(cooltek_sdk_cli::live_runtime::SOFTWARE_MODE_IGNORED_TEXT)
+    })
+}
+
 /// Whether a pre-start exit means another program holds the module open.
 fn in_use(stderr_tail: &str) -> bool {
     last_line(stderr_tail).is_some_and(|line| {
@@ -529,6 +612,7 @@ impl Session {
             retry_at: None,
             confirmed: false,
             pending_confirm: false,
+            unconfirmed_additions: false,
             profile_generation: 0,
             profile_id: None,
             profile_name,
@@ -539,6 +623,10 @@ impl Session {
             held: false,
             held_restart: false,
             live_control: false,
+            awaits_replug: false,
+            reenumeration: None,
+            reenumerated: false,
+            reenumerated_start: false,
         };
         let mut actions = Vec::new();
         session.reconcile(now_ms, &mut actions);
@@ -579,6 +667,23 @@ impl Session {
     /// Ended and no process left; the driver forgets it.
     pub fn finished(&self) -> bool {
         self.phase == Phase::Stopped && self.service.is_none()
+    }
+
+    /// An executing run that nobody confirmed pauses instead of respawning:
+    /// a user-started run always, an automatic one once a save added
+    /// capabilities it never showed the user, and any run that already waits
+    /// for a confirmation. The `NeedsConfirmation` arm keeps a session
+    /// already waiting there (e.g. an automatic run paused after a crash, or
+    /// paused by an earlier adding save) from restarting executing on respawn
+    /// without a resume. The respawn gate in `reconcile` and the post-apply
+    /// pause in `Driver::replace_profile` must agree, so they share this one
+    /// predicate.
+    fn pauses_unconfirmed_on_respawn(&self) -> bool {
+        self.execute
+            && !self.confirmed
+            && (self.auto_start.is_none()
+                || self.unconfirmed_additions
+                || self.phase == Phase::NeedsConfirmation)
     }
 
     pub fn state(&self, next_attempt_in_ms: Option<u64>) -> SessionState {
@@ -626,13 +731,17 @@ impl Session {
         }
     }
 
-    fn stop_process(&mut self, actions: &mut Vec<Action>) {
+    /// Stops the current process once: `HandBack` for a stop the user asked for (Stop, Module control leaving
+    /// App), `Blank` for one the session makes to restart the run later (sleep, a demo, a profile or run-mode
+    /// switch).
+    fn stop_process(&mut self, actions: &mut Vec<Action>, kind: StopKind) {
         if let Some(process) = &mut self.service
             && !process.stopping
         {
             process.stopping = true;
             actions.push(Action::StopService {
                 service_id: process.service_id.clone(),
+                kind,
             });
         }
     }
@@ -642,6 +751,19 @@ impl Session {
         self.detail = None;
         self.retry_at = None;
         self.confirmed = false;
+        // A wake or a demo may have reset the module, so it gets one new try.
+        self.awaits_replug = false;
+        self.reenumeration = None;
+        self.reenumerated = false;
+        self.reenumerated_start = false;
+    }
+
+    /// The module ignored software mode and no re-enumeration helps: wait for a replug, showing `detail`.
+    fn wait_for_replug(&mut self, detail: String) {
+        self.reason = Some(Reason::ServiceExited);
+        self.detail = Some(detail);
+        self.retry_at = None;
+        self.awaits_replug = true;
     }
 
     fn apply(&mut self, event: Event, now_ms: u64, actions: &mut Vec<Action>) {
@@ -661,6 +783,7 @@ impl Session {
                     && process.running
                 {
                     process.ready = true;
+                    self.reenumerated_start = false;
                 }
             }
             Event::Suspend if !stopped => {
@@ -696,7 +819,37 @@ impl Session {
                 if stopped || process.stopping {
                     return;
                 }
-                self.confirmed = false;
+                // A run after the app's own re-enumeration that failed before
+                // `service_start` is still that start attempt.
+                let same_attempt = self.reenumerated_start && !process.ready;
+                self.reenumerated_start = same_attempt;
+                self.confirmed = same_attempt;
+                // The module ignored the software-mode command: it refuses it
+                // again until it is reset, so the session re-enumerates it
+                // once (not an interruption: no confirmation, no attempt),
+                // and otherwise waits for a replug instead of retrying on a
+                // timer.
+                if software_mode_ignored(&stderr_tail) && self.find_device().is_ok() {
+                    self.retry_at = None;
+                    if self.reenumerated {
+                        self.wait_for_replug(SOFTWARE_MODE_IGNORED.into());
+                    } else {
+                        self.reenumerated = true;
+                        self.detail = Some(REENUMERATING.into());
+                        self.reenumeration = Some(Reenumeration {
+                            from: self.path_hex.clone(),
+                            gone: false,
+                            deadline_ms: now_ms + REENUMERATE_TIMEOUT_MS,
+                        });
+                        actions.push(Action::Reenumerate {
+                            path_hex: self.path_hex.clone(),
+                        });
+                    }
+                    return;
+                }
+                if !same_attempt {
+                    self.reenumerated = false;
+                }
                 // A setup refusal: the process exited with an error before it
                 // wrote `service_start`, while its module is still present
                 // and was not merely unavailable. The same arguments would be
@@ -742,7 +895,7 @@ impl Session {
                 self.asleep = false;
                 self.settle_until = None;
                 self.retry_at = None;
-                self.stop_process(actions);
+                self.stop_process(actions, StopKind::HandBack);
             }
             Event::RunModeChanged {
                 execute,
@@ -765,7 +918,7 @@ impl Session {
                             });
                         } else {
                             self.interrupt(Reason::RunMode);
-                            self.stop_process(actions);
+                            self.stop_process(actions, StopKind::Blank);
                         }
                     }
                 }
@@ -779,7 +932,7 @@ impl Session {
                     self.live_control = false;
                     self.pending_confirm = self.execute;
                     self.interrupt(Reason::RunMode);
-                    self.stop_process(actions);
+                    self.stop_process(actions, StopKind::Blank);
                 }
             }
             Event::ModuleControlOff if !stopped => {
@@ -789,11 +942,18 @@ impl Session {
                 self.asleep = false;
                 self.settle_until = None;
                 self.retry_at = None;
-                self.stop_process(actions);
+                self.stop_process(actions, StopKind::HandBack);
             }
             Event::UserResume if self.phase == Phase::NeedsConfirmation => {
                 self.confirmed = true;
+                self.unconfirmed_additions = false;
                 self.retry_at = None;
+            }
+            Event::ReenumerateFailed { error } if self.reenumeration.is_some() => {
+                self.reenumeration = None;
+                self.wait_for_replug(format!(
+                    "{SOFTWARE_MODE_IGNORED} (OpenStreamHub tried first, but {REENUMERATE_FAILED}: {error}.)"
+                ));
             }
             Event::ProfileApplied {
                 profile_id,
@@ -822,7 +982,7 @@ impl Session {
                     .is_some_and(|process| !process.stopping)
                 {
                     self.interrupt(reason);
-                    self.stop_process(actions);
+                    self.stop_process(actions, StopKind::Blank);
                 }
             }
             Event::Suspend
@@ -835,6 +995,7 @@ impl Session {
             | Event::ModuleControlOff
             | Event::RunModeChanged { .. }
             | Event::ModeSwitchFailed
+            | Event::ReenumerateFailed { .. }
             | Event::ProfileApplied { .. }
             | Event::ProfileSwitched { .. } => {}
         }
@@ -853,9 +1014,11 @@ impl Session {
                 self.settle_until = None;
             }
             if self.asleep || self.held || settling.is_some() {
-                // Sleep restores hardware mode through the service's SIGINT
-                // path; a wake seen without a prior suspend restarts cleanly.
-                self.stop_process(actions);
+                // Sleep stops the process through the service's SIGINT path
+                // (a software-mode run blanks its screens and stays in
+                // software mode); a wake seen without a prior suspend
+                // restarts cleanly.
+                self.stop_process(actions, StopKind::Blank);
                 self.phase = Phase::Suspended;
                 if let Some(until) = settling {
                     schedule(until - now_ms, &mut next, actions);
@@ -879,45 +1042,85 @@ impl Session {
                     }
                 }
             } else {
-                match self.find_device() {
-                    Err(detail) => {
-                        self.phase = Phase::WaitingForDevice;
-                        if self.reason == Some(Reason::ServiceExited) {
-                            self.reason = Some(Reason::DeviceRemoved);
-                        }
-                        self.detail = detail.map(str::to_owned);
-                    }
-                    Ok(path_hex) => {
-                        self.path_hex = path_hex;
-                        if self.detail.as_deref() == Some(AMBIGUOUS_DEVICE) {
-                            self.detail = None;
-                        }
-                        // An automatic session restarts by itself; its
-                        // respawn is checked by `Driver::auto_veto`.
-                        if self.pending_confirm {
+                let found = self.find_device();
+                // After the app's own re-enumeration: back (gone and returned, or on a new path) continues the same
+                // start attempt without a confirmation; otherwise wait until the deadline, then ask for a replug.
+                let mut reenumerating = false;
+                if let Some(wait) = self.reenumeration.as_mut() {
+                    match &found {
+                        Ok(path_hex) if wait.gone || *path_hex != wait.from => {
+                            self.reenumeration = None;
                             self.confirmed = true;
-                            self.pending_confirm = false;
+                            self.reenumerated_start = true;
+                            self.detail = None;
+                            // A short settle before the start, so the service's own HID enumeration has the new
+                            // path too (the module answered 0.26 s after the request in the measurement).
+                            self.retry_at = Some(now_ms + REENUMERATE_SETTLE_MS);
                         }
-                        if self.execute && !self.confirmed && self.auto_start.is_none() {
-                            self.phase = Phase::NeedsConfirmation;
-                        } else if let Some(at) = self.retry_at.filter(|at| now_ms < *at) {
-                            self.phase = Phase::Reconnecting;
-                            schedule(at - now_ms, &mut next, actions);
-                        } else {
-                            self.retry_at = None;
-                            self.confirmed = false;
-                            self.phase = Phase::Reconnecting;
-                            self.service = Some(Process {
-                                service_id: format!("service:{}", self.path_hex),
-                                started_ms: now_ms,
-                                running: false,
-                                ready: false,
-                                stopping: false,
-                            });
-                            actions.push(Action::StartService {
-                                path_hex: self.path_hex.clone(),
-                                execute: self.execute,
-                            });
+                        _ => {
+                            wait.gone |= found.is_err();
+                            if now_ms < wait.deadline_ms {
+                                reenumerating = true;
+                                self.phase = Phase::Reconnecting;
+                                schedule(wait.deadline_ms - now_ms, &mut next, actions);
+                            } else {
+                                self.reenumeration = None;
+                                self.wait_for_replug(SOFTWARE_MODE_IGNORED.into());
+                            }
+                        }
+                    }
+                }
+                if !reenumerating {
+                    match found {
+                        // Still on the path where it ignored software mode: not replugged yet.
+                        Ok(path_hex) if self.awaits_replug && path_hex == self.path_hex => {
+                            self.phase = Phase::WaitingForDevice;
+                        }
+                        Err(detail) => {
+                            self.awaits_replug = false;
+                            self.phase = Phase::WaitingForDevice;
+                            if self.reason == Some(Reason::ServiceExited) {
+                                self.reason = Some(Reason::DeviceRemoved);
+                            }
+                            self.detail = detail.map(str::to_owned);
+                        }
+                        Ok(path_hex) => {
+                            self.path_hex = path_hex;
+                            // Back on another path: replugged, so it takes software mode again.
+                            if self.awaits_replug {
+                                self.awaits_replug = false;
+                                self.detail = None;
+                            }
+                            if self.detail.as_deref() == Some(AMBIGUOUS_DEVICE) {
+                                self.detail = None;
+                            }
+                            // An automatic session restarts by itself; its
+                            // respawn is checked by `Driver::auto_veto`.
+                            if self.pending_confirm {
+                                self.confirmed = true;
+                                self.pending_confirm = false;
+                            }
+                            if self.pauses_unconfirmed_on_respawn() {
+                                self.phase = Phase::NeedsConfirmation;
+                            } else if let Some(at) = self.retry_at.filter(|at| now_ms < *at) {
+                                self.phase = Phase::Reconnecting;
+                                schedule(at - now_ms, &mut next, actions);
+                            } else {
+                                self.retry_at = None;
+                                self.confirmed = false;
+                                self.phase = Phase::Reconnecting;
+                                self.service = Some(Process {
+                                    service_id: format!("service:{}", self.path_hex),
+                                    started_ms: now_ms,
+                                    running: false,
+                                    ready: false,
+                                    stopping: false,
+                                });
+                                actions.push(Action::StartService {
+                                    path_hex: self.path_hex.clone(),
+                                    execute: self.execute,
+                                });
+                            }
                         }
                     }
                 }
@@ -951,14 +1154,19 @@ pub trait Runner {
         Ok(())
     }
     fn start(&mut self, request: &StartRequest) -> Result<String, String>;
-    /// Stops via SIGINT, then kills after the grace period.
-    fn stop(&mut self, service_id: &str);
+    /// Stops one process the given way (SIGINT, or closing its stdin), then kills it after the grace period.
+    fn stop(&mut self, service_id: &str, kind: StopKind);
     /// Stops several processes in parallel (e.g. before sleep), so the wait
     /// is bounded by one grace period rather than their sum.
-    fn stop_many(&mut self, service_ids: &[String]) {
-        for service_id in service_ids {
-            self.stop(service_id);
+    fn stop_many(&mut self, stops: &[(String, StopKind)]) {
+        for (service_id, kind) in stops {
+            self.stop(service_id, *kind);
         }
+    }
+    /// Re-enumerates the USB device of the module at `path_hex` (a software replug), so a module that ignored the
+    /// software-mode command comes back on a new path and takes it. Returns once the request was made.
+    fn reenumerate(&mut self, _path_hex: &str) -> Result<(), String> {
+        Err(cooltek_sdk_masterhub::reenumerate::UNAVAILABLE.into())
     }
     /// True once app exit began; nothing may be started any more.
     fn closed(&self) -> bool {
@@ -1011,6 +1219,12 @@ pub trait Runner {
     /// [`Runner::obs_launch`]; `None` when Streamlabs is off, no token is
     /// held or its settings are unreadable.
     fn streamlabs_launch(&mut self) -> Option<crate::streamlabs::StreamlabsLaunch> {
+        None
+    }
+    /// The Twitch client id and tokens, read and kept like
+    /// [`Runner::obs_launch`]; `None` when Twitch is off, has no client id,
+    /// is unsigned or its settings are unreadable.
+    fn twitch_launch(&mut self) -> Option<crate::twitch::TwitchLaunch> {
         None
     }
     /// The dry-run-only flags, loaded once per check (`import_flags`). A
@@ -1218,7 +1432,7 @@ pub struct Driver<R> {
     closed: bool,
     /// While set, `StopService` actions are collected here and then stopped
     /// together through `Runner::stop_many`.
-    deferred_stops: Option<Vec<String>>,
+    deferred_stops: Option<Vec<(String, StopKind)>>,
     /// Between `Suspend` and `Resume`: nothing new is spawned.
     asleep: bool,
     /// When the last `Suspend` arrived (monotonic ms).
@@ -1456,6 +1670,7 @@ impl<R: Runner> Driver<R> {
         // the module, so an unidentified device's run gets it too.
         request.obs = self.runner.obs_launch();
         request.streamlabs = self.runner.streamlabs_launch();
+        request.twitch = self.runner.twitch_launch();
         let id = if deferred {
             if device.is_none() {
                 return Err(if woke { JUST_WOKE } else { ASLEEP }.into());
@@ -1518,7 +1733,8 @@ impl<R: Runner> Driver<R> {
     pub fn stop(&mut self, id: &str, sessions_only: bool, now_ms: u64) {
         match self.find(id, sessions_only) {
             Some(index) => self.apply(index, Event::UserStop, now_ms),
-            None if !sessions_only => self.runner.stop(id),
+            // Not a session's process: the user's Stop of an unmanaged run.
+            None if !sessions_only => self.runner.stop(id, StopKind::HandBack),
             None => {}
         }
         self.prune();
@@ -1619,6 +1835,9 @@ impl<R: Runner> Driver<R> {
     /// could not do (`adds_capabilities`). Anything new — or a swap of a
     /// session that sits in `needs_confirmation` for a profile nobody
     /// confirmed — pauses it, and the resume dialog names the additions.
+    /// An automatic Live session is covered by the one-time Live offer only
+    /// until the first save that adds capabilities: from then on it pauses
+    /// the same way, so nothing new executes unshown.
     /// Stops of the interrupted processes run in one parallel batch. Every
     /// affected session is reported, a refused one with the reason; it keeps
     /// running its previous profile then.
@@ -1718,12 +1937,18 @@ impl<R: Runner> Driver<R> {
         {
             return Err(reason);
         }
+        // Whether the saved edit adds capabilities over the profile the
+        // session runs now. An automatic Live run asked nothing when it
+        // started, so an addition has to be shown before it executes: the
+        // respawn waits in `needs_confirmation`, like a user-started run.
+        let saved_additions = reason == Reason::ProfileSaved
+            && adds_capabilities(&self.sessions[index].request.profile, &profile);
         // A saved swap that adds nothing may restart executing without a new
         // confirmation — unless the session is paused for a profile nobody
         // confirmed, whose pause only a resume ends.
         let covered = reason == Reason::ProfileSaved
             && self.sessions[index].session.phase != Phase::NeedsConfirmation
-            && !adds_capabilities(&self.sessions[index].request.profile, &profile);
+            && !saved_additions;
         // A rule or key switch, or a saved swap with additions, replaces the
         // profile a pending run-mode confirmation covered, so it must not
         // carry the new profile past the user.
@@ -1771,8 +1996,9 @@ impl<R: Runner> Driver<R> {
         if covered {
             self.sessions[index].session.confirmed = true;
         }
+        self.sessions[index].session.unconfirmed_additions = saved_additions;
         let session = &self.sessions[index].session;
-        let paused = session.execute && !session.confirmed && session.auto_start.is_none();
+        let paused = session.pauses_unconfirmed_on_respawn();
         let generation = session.profile_generation;
         self.prune();
         Ok((generation, paused))
@@ -2008,6 +2234,7 @@ impl<R: Runner> Driver<R> {
                 display: None,
                 obs: None,
                 streamlabs: None,
+                twitch: None,
             };
             if let Err(error) = self.begin(request, now_ms, Some((settings, why))) {
                 self.cool_down(device.module, serial, now_ms);
@@ -2196,8 +2423,8 @@ impl<R: Runner> Driver<R> {
     /// Module control may have changed, or its file may have become
     /// unreadable: every automatic session the current setting no longer
     /// allows (anything but `App`) ends with reason `module_control`, its
-    /// process stopped in one parallel batch, which restores the module's
-    /// built-in mode. The saved run mode is applied to every live session the
+    /// process stopped in one parallel batch, handing the modules back
+    /// (`StopKind::HandBack`: their built-in animation returns). The saved run mode is applied to every live session the
     /// same way (`sync_run_mode`), so a mode switch reaches running modules
     /// without the user stopping anything. Called after Settings saved or
     /// failed to read the setting; a reconnecting automatic session also
@@ -2337,9 +2564,15 @@ impl<R: Runner> Driver<R> {
     }
 
     fn execute(&mut self, index: usize, mut actions: Vec<Action>, now_ms: u64) {
-        // A start recurses into `Started`; the state it replaces is emitted
-        // first so events stay in order.
-        actions.sort_by_key(|action| matches!(action, Action::StartService { .. }));
+        // A start recurses into `Started`, and a failed re-enumeration into
+        // `ReenumerateFailed`; the state they replace is emitted first so
+        // events stay in order.
+        actions.sort_by_key(|action| {
+            matches!(
+                action,
+                Action::StartService { .. } | Action::Reenumerate { .. }
+            )
+        });
         for action in actions {
             match action {
                 Action::Emit(state) => self.runner.emit(&state),
@@ -2355,9 +2588,21 @@ impl<R: Runner> Driver<R> {
                         self.apply(index, Event::ModeSwitchFailed, now_ms);
                     }
                 }
-                Action::StopService { service_id } => match &mut self.deferred_stops {
-                    Some(stops) => stops.push(service_id),
-                    None => self.runner.stop(&service_id),
+                Action::Reenumerate { path_hex } => {
+                    let result = self.runner.reenumerate(&path_hex);
+                    eprintln!(
+                        "re-enumerating the module at {path_hex} after it ignored software mode: {}",
+                        result
+                            .as_ref()
+                            .map_or_else(String::as_str, |()| "requested")
+                    );
+                    if let Err(error) = result {
+                        self.apply(index, Event::ReenumerateFailed { error }, now_ms);
+                    }
+                }
+                Action::StopService { service_id, kind } => match &mut self.deferred_stops {
+                    Some(stops) => stops.push((service_id, kind)),
+                    None => self.runner.stop(&service_id, kind),
                 },
                 Action::StartService { .. } if self.is_closed() => {
                     // App exit began: nothing was spawned, so the session
@@ -2819,6 +3064,12 @@ pub mod fake {
     pub struct FakeRunner {
         pub starts: Vec<StartRequest>,
         pub stops: Vec<String>,
+        /// Every stop with its kind, in order.
+        pub stop_kinds: Vec<(String, StopKind)>,
+        /// Every re-enumeration asked for (the path), in order.
+        pub reenumerated: Vec<String>,
+        /// What `reenumerate` fails with; `None` succeeds.
+        pub reenumerate_error: Option<String>,
         pub emitted: Vec<SessionState>,
         /// Processes that were started and have not exited yet.
         pub alive: BTreeSet<String>,
@@ -2847,6 +3098,10 @@ pub mod fake {
         pub streamlabs: Option<crate::streamlabs::StreamlabsLaunch>,
         /// Number of `streamlabs_launch` reads.
         pub streamlabs_reads: usize,
+        /// What `twitch_launch` returns.
+        pub twitch: Option<crate::twitch::TwitchLaunch>,
+        /// Number of `twitch_launch` reads.
+        pub twitch_reads: usize,
         /// Saved profile ids `execution_guard` refuses.
         pub dry_run_only: BTreeSet<String>,
         /// Number of `execution_guard` reads.
@@ -2912,13 +3167,26 @@ pub mod fake {
             Ok(id)
         }
 
-        fn stop(&mut self, service_id: &str) {
+        fn stop(&mut self, service_id: &str, kind: StopKind) {
             self.stops.push(service_id.into());
+            self.stop_kinds.push((service_id.into(), kind));
         }
 
-        fn stop_many(&mut self, service_ids: &[String]) {
-            self.batches.push(service_ids.to_vec());
-            self.stops.extend_from_slice(service_ids);
+        fn stop_many(&mut self, stops: &[(String, StopKind)]) {
+            self.batches
+                .push(stops.iter().map(|(id, _)| id.clone()).collect());
+            for (id, kind) in stops {
+                self.stops.push(id.clone());
+                self.stop_kinds.push((id.clone(), *kind));
+            }
+        }
+
+        fn reenumerate(&mut self, path_hex: &str) -> Result<(), String> {
+            self.reenumerated.push(path_hex.into());
+            match &self.reenumerate_error {
+                Some(error) => Err(error.clone()),
+                None => Ok(()),
+            }
         }
 
         fn closed(&self) -> bool {
@@ -2977,6 +3245,11 @@ pub mod fake {
             self.streamlabs.clone()
         }
 
+        fn twitch_launch(&mut self) -> Option<crate::twitch::TwitchLaunch> {
+            self.twitch_reads += 1;
+            self.twitch.clone()
+        }
+
         fn execution_guard(&mut self) -> ExecutionGuard {
             self.guard_reads += 1;
             ExecutionGuard::with_ids(self.dry_run_only.clone(), self.dry_run_hashes.clone())
@@ -3031,6 +3304,7 @@ pub mod fake {
             display: None,
             obs: None,
             streamlabs: None,
+            twitch: None,
         }
     }
 
@@ -3355,6 +3629,297 @@ mod tests {
         assert_eq!(driver.next_due(), None);
     }
 
+    /// The service's last stderr line when its module ignored the software-mode command.
+    fn ignored() -> String {
+        format!(
+            "masterhub-service: the dial {} (its report 0x03 reply was empty); unplug the dial\n",
+            cooltek_sdk_cli::live_runtime::SOFTWARE_MODE_IGNORED_TEXT
+        )
+    }
+
+    /// A session whose first run was ignored, re-enumerated and ignored again on its new path `/b`: it now waits for
+    /// a replug.
+    fn waiting_for_replug(execute: bool) -> (Driver<FakeRunner>, String) {
+        let (mut driver, id) = running(execute);
+        exit(&mut driver, &id, &ignored(), 1_000);
+        driver.inventory(vec![dial("/b")], 1_300);
+        driver.tick(1_300 + REENUMERATE_SETTLE_MS);
+        exit(&mut driver, &sid("/b"), &ignored(), 2_000);
+        (driver, id)
+    }
+
+    #[test]
+    fn an_ignored_software_mode_command_re_enumerates_the_module_once_and_continues_the_run() {
+        for execute in [false, true] {
+            let (mut driver, id) = running(execute);
+            exit(&mut driver, &id, &ignored(), 1_000);
+            assert_eq!(driver.runner().reenumerated, [dial("/a").path_hex]);
+            let state = last(&mut driver);
+            assert_eq!(
+                (
+                    state.phase,
+                    state.reason,
+                    state.attempt,
+                    state.next_attempt_in_ms
+                ),
+                (Phase::Reconnecting, None, 0, Some(REENUMERATE_TIMEOUT_MS))
+            );
+            assert_eq!(state.detail.as_deref(), Some(REENUMERATING));
+            // The module drops out and comes back on a new path: the same start goes on, an executing one without
+            // asking again, and nothing counts as a crash.
+            driver.inventory(vec![], 1_100);
+            assert_eq!(phase(&mut driver), Phase::Reconnecting);
+            driver.inventory(vec![dial("/b")], 1_300);
+            // A short settle first, so the service's own enumeration has the new path too.
+            assert_eq!(starts(&mut driver), 1);
+            assert_eq!(phase(&mut driver), Phase::Reconnecting);
+            driver.tick(1_300 + REENUMERATE_SETTLE_MS);
+            assert_eq!(starts(&mut driver), 2);
+            let restarted = &driver.runner().starts[1];
+            assert_eq!(
+                (restarted.path_hex.as_str(), restarted.execute),
+                (dial("/b").path_hex.as_str(), execute)
+            );
+            let state = last(&mut driver);
+            assert_eq!(
+                (state.phase, state.reason, state.attempt, state.detail),
+                (Phase::Running, None, 0, None)
+            );
+            assert_eq!(state.session_id, id);
+            // The deadline tick that is still scheduled changes nothing.
+            driver.tick(1_000 + REENUMERATE_TIMEOUT_MS);
+            assert_eq!(starts(&mut driver), 2);
+            assert_eq!(phase(&mut driver), Phase::Running);
+        }
+    }
+
+    #[test]
+    fn a_module_back_on_the_same_path_after_it_was_gone_counts_as_back() {
+        let (mut driver, id) = running(false);
+        exit(&mut driver, &id, &ignored(), 1_000);
+        driver.inventory(vec![], 1_100);
+        driver.inventory(vec![dial("/a")], 1_300);
+        driver.tick(1_300 + REENUMERATE_SETTLE_MS);
+        assert_eq!(starts(&mut driver), 2);
+        assert_eq!(phase(&mut driver), Phase::Running);
+    }
+
+    #[test]
+    fn a_transient_failure_of_the_first_start_after_re_enumeration_retries_without_asking_again() {
+        let (mut driver, id) = running(true);
+        exit(&mut driver, &id, &ignored(), 1_000);
+        driver.inventory(vec![dial("/b")], 1_300);
+        driver.tick(1_600);
+        assert_eq!(starts(&mut driver), 2);
+        // The service's own enumeration lagged: a transient error before `service_start`.
+        refuse(
+            &mut driver,
+            &sid("/b"),
+            "masterhub-service: device path is not in the current inventory\n",
+            1_700,
+        );
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.attempt, state.next_attempt_in_ms),
+            (Phase::Reconnecting, 1, Some(backoff_ms(1)))
+        );
+        // The retry starts executing without a new confirmation, and still counts as the re-enumerated attempt.
+        driver.tick(1_700 + backoff_ms(1));
+        assert_eq!(starts(&mut driver), 3);
+        assert!(driver.runner().starts[2].execute);
+        assert_eq!(phase(&mut driver), Phase::Running);
+        // Ignored once it ran: no second re-enumeration, the replug wait.
+        exit(&mut driver, &sid("/b"), &ignored(), 3_000);
+        assert_eq!(driver.runner().reenumerated.len(), 1);
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.detail.as_deref()),
+            (Phase::WaitingForDevice, Some(SOFTWARE_MODE_IGNORED))
+        );
+    }
+
+    #[test]
+    fn an_ignored_command_after_the_re_enumeration_waits_for_a_replug() {
+        let (mut driver, id) = waiting_for_replug(false);
+        assert_eq!(driver.runner().reenumerated.len(), 1);
+        let state = last(&mut driver);
+        assert_eq!(
+            (
+                state.phase,
+                state.reason,
+                state.attempt,
+                state.next_attempt_in_ms
+            ),
+            (
+                Phase::WaitingForDevice,
+                Some(Reason::ServiceExited),
+                0,
+                None
+            )
+        );
+        assert_eq!(state.detail.as_deref(), Some(SOFTWARE_MODE_IGNORED));
+        // No timer and no unchanged inventory starts it again.
+        driver.tick(60_000);
+        driver.inventory(vec![dial("/b")], 61_000);
+        assert_eq!(starts(&mut driver), 2);
+        assert_eq!(phase(&mut driver), Phase::WaitingForDevice);
+        // A replug brings the module back on another path, where it takes software mode again.
+        driver.inventory(vec![dial("/c")], 62_000);
+        assert_eq!(starts(&mut driver), 3);
+        let state = last(&mut driver);
+        assert_eq!((state.phase, state.detail), (Phase::Running, None));
+        assert_eq!(state.session_id, id);
+    }
+
+    #[test]
+    fn a_failed_re_enumeration_waits_for_a_replug_at_once() {
+        let (mut driver, id) = running(false);
+        driver.runner().reenumerate_error = Some("could not open the USB device".into());
+        exit(&mut driver, &id, &ignored(), 1_000);
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.reason, state.next_attempt_in_ms),
+            (Phase::WaitingForDevice, Some(Reason::ServiceExited), None)
+        );
+        let detail = state.detail.unwrap();
+        assert!(detail.starts_with(SOFTWARE_MODE_IGNORED), "{detail}");
+        assert!(detail.contains("could not open the USB device"), "{detail}");
+        driver.tick(1_000 + REENUMERATE_TIMEOUT_MS);
+        assert_eq!(starts(&mut driver), 1);
+    }
+
+    #[test]
+    fn a_module_that_does_not_come_back_in_time_waits_for_a_replug() {
+        let (mut driver, id) = running(false);
+        exit(&mut driver, &id, &ignored(), 1_000);
+        driver.tick(1_000 + REENUMERATE_TIMEOUT_MS - 1);
+        assert_eq!(phase(&mut driver), Phase::Reconnecting);
+        driver.tick(1_000 + REENUMERATE_TIMEOUT_MS);
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.reason, state.detail.as_deref()),
+            (
+                Phase::WaitingForDevice,
+                Some(Reason::ServiceExited),
+                Some(SOFTWARE_MODE_IGNORED)
+            )
+        );
+        assert_eq!(starts(&mut driver), 1);
+    }
+
+    #[test]
+    fn a_module_that_ignored_software_mode_starts_again_once_it_was_gone() {
+        let (mut driver, _) = waiting_for_replug(false);
+        driver.inventory(vec![], 3_000);
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.reason, state.detail),
+            (Phase::WaitingForDevice, Some(Reason::DeviceRemoved), None)
+        );
+        // Back on the same path after it was gone: a replug all the same.
+        driver.inventory(vec![dial("/b")], 4_000);
+        assert_eq!(starts(&mut driver), 3);
+        assert_eq!(phase(&mut driver), Phase::Running);
+    }
+
+    #[test]
+    fn an_executing_session_that_waited_for_a_replug_needs_confirmation_after_it() {
+        let (mut driver, _) = waiting_for_replug(true);
+        assert_eq!(phase(&mut driver), Phase::WaitingForDevice);
+        driver.inventory(vec![dial("/c")], 3_000);
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.detail),
+            (Phase::NeedsConfirmation, None)
+        );
+        assert_eq!(starts(&mut driver), 2);
+    }
+
+    #[test]
+    fn an_ignored_software_mode_command_with_the_module_already_gone_is_an_ordinary_unplug() {
+        let (mut driver, id) = running(false);
+        driver.inventory(vec![], 500);
+        exit(&mut driver, &id, &ignored(), 1_000);
+        assert!(driver.runner().reenumerated.is_empty());
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.reason, state.attempt, state.detail),
+            (
+                Phase::WaitingForDevice,
+                Some(Reason::DeviceRemoved),
+                1,
+                None
+            )
+        );
+        // Back on the same path after the backoff: an ordinary restart, no replug wait.
+        driver.inventory(vec![dial("/a")], 5_000);
+        assert_eq!(starts(&mut driver), 2);
+        assert_eq!(phase(&mut driver), Phase::Running);
+    }
+
+    #[test]
+    fn a_module_gone_and_back_during_the_wait_starts_exactly_once() {
+        let (mut driver, _) = waiting_for_replug(false);
+        driver.inventory(vec![], 3_000);
+        driver.inventory(vec![dial("/b")], 4_000);
+        driver.inventory(vec![dial("/b")], 5_000);
+        driver.tick(60_000);
+        assert_eq!(starts(&mut driver), 3);
+        assert_eq!(phase(&mut driver), Phase::Running);
+    }
+
+    #[test]
+    fn a_wake_gives_a_module_that_ignored_software_mode_a_new_try_and_a_new_re_enumeration() {
+        let (mut driver, _) = waiting_for_replug(false);
+        driver.power(PowerEvent::Suspend, 3_000);
+        driver.power(PowerEvent::Resume, 10_000);
+        driver.tick(10_000 + SETTLE_DELAY_MS);
+        assert_eq!(starts(&mut driver), 3);
+        // Ignored again: one new re-enumeration for this new try, and no crash count.
+        exit(&mut driver, &sid("/b"), &ignored(), 13_000);
+        assert_eq!(driver.runner().reenumerated.len(), 2);
+        let state = last(&mut driver);
+        assert_eq!((state.phase, state.attempt), (Phase::Reconnecting, 0));
+        driver.tick(13_000 + REENUMERATE_TIMEOUT_MS);
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.attempt, state.next_attempt_in_ms),
+            (Phase::WaitingForDevice, 0, None)
+        );
+        driver.tick(100_000);
+        assert_eq!(starts(&mut driver), 3);
+    }
+
+    #[test]
+    fn user_stops_hand_the_module_back_and_automatic_stops_blank_it() {
+        // Stop (by session or by process id): hand back.
+        let (mut driver, id) = running(false);
+        driver.stop(&id, true, 1);
+        assert_eq!(
+            driver.runner().stop_kinds,
+            [(id.clone(), StopKind::HandBack)]
+        );
+        // A run no session manages, stopped by its id: hand back.
+        let mut driver = Driver::new(FakeRunner::default());
+        driver.stop("service:41", false, 0);
+        assert_eq!(
+            driver.runner().stop_kinds,
+            [("service:41".to_string(), StopKind::HandBack)]
+        );
+        // Sleep, a demo and a profile switch restart the run later: blank.
+        let (mut driver, id) = running(false);
+        driver.power(PowerEvent::Suspend, 1);
+        assert_eq!(driver.runner().stop_kinds, [(id.clone(), StopKind::Blank)]);
+        let (mut driver, id) = running(false);
+        driver.hold(&dial("/a").path_hex, 1);
+        assert_eq!(driver.runner().stop_kinds, [(id.clone(), StopKind::Blank)]);
+        let (mut driver, id) = running(false);
+        driver
+            .switch_profile(&id, "Browser".into(), renamed("Browser"), 1)
+            .unwrap();
+        assert_eq!(driver.runner().stop_kinds, [(id, StopKind::Blank)]);
+    }
+
     #[test]
     fn the_attempt_counter_resets_after_a_stable_run() {
         let (mut driver, id) = running(false);
@@ -3626,8 +4191,8 @@ mod tests {
             fn start(&mut self, request: &StartRequest) -> Result<String, String> {
                 self.0.lock().unwrap().start(request)
             }
-            fn stop(&mut self, service_id: &str) {
-                self.0.lock().unwrap().stop(service_id)
+            fn stop(&mut self, service_id: &str, kind: StopKind) {
+                self.0.lock().unwrap().stop(service_id, kind)
             }
             fn emit(&mut self, state: &SessionState) {
                 self.0.lock().unwrap().emit(state)
@@ -4109,6 +4674,60 @@ mod tests {
         driver.resume(&id, 1, 1_000_002).unwrap();
         assert_eq!(starts(&mut driver), 2);
         assert!(driver.runner().starts[1].execute);
+    }
+
+    /// An automatic Live session runs on its saved profile, started by the
+    /// app. Returns the driver and the session id.
+    fn auto_saved_live() -> (Driver<FakeRunner>, String) {
+        let mut driver = auto_driver(AUTO_ON);
+        driver.runner().last_profiles.insert(
+            "KEY-1".into(),
+            (SAVED_ID.into(), crate::test_profiles::folders()),
+        );
+        driver.inventory(vec![keypad("/k")], 0);
+        assert!(driver.runner().starts[0].execute);
+        let id = last(&mut driver).session_id.clone();
+        (driver, id)
+    }
+
+    #[test]
+    fn a_saved_swap_with_new_actions_pauses_an_automatic_live_run_too() {
+        let (mut driver, id) = auto_saved_live();
+        // The save adds a pasted-text action the running profile never had:
+        // the automatic run may not execute it unshown, so it pauses.
+        let applied = driver.apply_saved(SAVED_ID, with_paste(), 100).remove(0);
+        assert!(applied.paused && applied.error.is_none());
+        exit(&mut driver, &id, "", 150);
+        let state = last(&mut driver);
+        assert_eq!(
+            (state.phase, state.reason, state.profile_generation),
+            (Phase::NeedsConfirmation, Some(Reason::ProfileSaved), 1)
+        );
+        // Nothing restarts on its own while it waits.
+        driver.tick(1_000_000);
+        driver.inventory(vec![keypad("/k")], 1_000_001);
+        assert_eq!(starts(&mut driver), 1);
+        // A resume of the shown generation restarts executing, additions in.
+        driver.resume(&id, 1, 1_000_002).unwrap();
+        assert_eq!(starts(&mut driver), 2);
+        assert!(driver.runner().starts[1].execute);
+        assert_eq!(driver.runner().starts[1].profile.bindings.len(), 2);
+        assert_eq!(phase(&mut driver), Phase::Running);
+    }
+
+    #[test]
+    fn a_saved_swap_without_new_actions_keeps_an_automatic_live_run_executing() {
+        let (mut driver, id) = auto_saved_live();
+        let applied = driver.apply_saved(SAVED_ID, subset(), 100).remove(0);
+        assert_eq!(
+            (applied.profile_generation, applied.paused, applied.error),
+            (1, false, None)
+        );
+        exit(&mut driver, &id, "", 150);
+        assert_eq!(starts(&mut driver), 2);
+        assert!(driver.runner().starts[1].execute);
+        assert!(driver.runner().starts[1].profile.bindings.is_empty());
+        assert_eq!(phase(&mut driver), Phase::Running);
     }
 
     #[test]
@@ -5268,7 +5887,7 @@ mod tests {
             fn start(&mut self, _: &StartRequest) -> Result<String, String> {
                 unreachable!()
             }
-            fn stop(&mut self, _: &str) {}
+            fn stop(&mut self, _: &str, _: StopKind) {}
             fn emit(&mut self, _: &SessionState) {}
             fn enumerate(&mut self) -> Option<Vec<LiveDevice>> {
                 None
@@ -6256,6 +6875,11 @@ mod tests {
         driver.runner().display = BUILT_IN;
         driver.display_settings_changed(10);
         assert_eq!(driver.runner().batches, [vec![auto_id.clone()]]);
+        // The user's choice: the built-in animation comes back (stdin closed, not SIGINT).
+        assert_eq!(
+            driver.runner().stop_kinds.last(),
+            Some(&(auto_id.clone(), StopKind::HandBack))
+        );
         let state = last(&mut driver);
         assert_eq!(
             (state.session_id.as_str(), state.phase, state.reason),

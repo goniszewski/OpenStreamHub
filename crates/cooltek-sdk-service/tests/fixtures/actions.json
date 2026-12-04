@@ -632,6 +632,98 @@
           "type": "toggle_mute"
         }
       ]
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": "Hello, world!"
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": "Zażółć 🎥 \"quoted\""
+    },
+    {
+      "type": "twitch_clear_chat"
+    },
+    {
+      "type": "twitch_emote_mode",
+      "op": "toggle"
+    },
+    {
+      "type": "twitch_emote_mode",
+      "op": "on"
+    },
+    {
+      "type": "twitch_emote_mode",
+      "op": "off"
+    },
+    {
+      "type": "twitch_followers_mode",
+      "op": "toggle",
+      "duration_minutes": 0
+    },
+    {
+      "type": "twitch_followers_mode",
+      "op": "on",
+      "duration_minutes": 129600
+    },
+    {
+      "type": "twitch_slow_mode",
+      "op": "toggle",
+      "duration_seconds": 3
+    },
+    {
+      "type": "twitch_slow_mode",
+      "op": "off",
+      "duration_seconds": 120
+    },
+    {
+      "type": "twitch_subscriber_mode",
+      "op": "toggle"
+    },
+    {
+      "type": "twitch_shield_mode",
+      "op": "on"
+    },
+    {
+      "type": "twitch_play_ad",
+      "length_seconds": 30
+    },
+    {
+      "type": "twitch_play_ad",
+      "length_seconds": 180
+    },
+    {
+      "type": "twitch_set_stream_info",
+      "title": "Late stream"
+    },
+    {
+      "type": "twitch_set_stream_info",
+      "title": "Zażółć 🎥",
+      "category": "Just Chatting"
+    },
+    {
+      "type": "twitch_create_stream_marker"
+    },
+    {
+      "type": "twitch_create_stream_marker",
+      "description": "killer retort"
+    },
+    {
+      "type": "twitch_create_clip"
+    },
+    {
+      "type": "twitch_open_last_clip"
+    },
+    {
+      "type": "multi_action",
+      "actions": [
+        {
+          "type": "toggle_mute"
+        },
+        {
+          "type": "twitch_clear_chat"
+        }
+      ]
     }
   ],
   "invalid": [
@@ -837,7 +929,7 @@
     },
     {
       "type": "obs_scene",
-      "scene": "zero\u200bwidth"
+      "scene": "zero​width"
     },
     {
       "type": "obs_scene",
@@ -922,7 +1014,7 @@
     {
       "type": "obs_filter",
       "source": "Webcam",
-      "filter": "zero\u200bwidth",
+      "filter": "zero​width",
       "op": "on"
     },
     {
@@ -957,7 +1049,7 @@
     },
     {
       "type": "obs_profile",
-      "name": "zero\u200bwidth"
+      "name": "zero​width"
     },
     {
       "type": "obs_profile",
@@ -1142,7 +1234,7 @@
     },
     {
       "type": "streamlabs_scene",
-      "scene": "zero\u200bwidth"
+      "scene": "zero​width"
     },
     {
       "type": "streamlabs_scene",
@@ -1429,7 +1521,7 @@
       "type": "run_program",
       "program": "/usr/bin/true",
       "args": [
-        "zw\u200bsp"
+        "zw​sp"
       ]
     },
     {
@@ -1606,6 +1698,108 @@
       "min_version": "1.0.0",
       "action": "toggle",
       "command": "/bin/sh"
+    },
+    {
+      "type": "twitch_chat_message"
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": ""
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": " padded"
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": "padded "
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": "line\nbreak"
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": "zero​width"
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": "hi",
+      "client_id": "abc"
+    },
+    {
+      "type": "twitch_chat_message",
+      "message": "hi",
+      "token": "secret"
+    },
+    {
+      "type": "twitch_clear_chat",
+      "op": "toggle"
+    },
+    {
+      "type": "twitch_emote_mode"
+    },
+    {
+      "type": "twitch_emote_mode",
+      "op": "Flip"
+    },
+    {
+      "type": "twitch_followers_mode",
+      "op": "on",
+      "duration_minutes": 129601
+    },
+    {
+      "type": "twitch_slow_mode",
+      "op": "on",
+      "duration_seconds": 2
+    },
+    {
+      "type": "twitch_slow_mode",
+      "op": "on",
+      "duration_seconds": 121
+    },
+    {
+      "type": "twitch_play_ad",
+      "length_seconds": 45
+    },
+    {
+      "type": "twitch_set_stream_info",
+      "title": ""
+    },
+    {
+      "type": "twitch_set_stream_info",
+      "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "type": "twitch_set_stream_info",
+      "title": "ok",
+      "category": ""
+    },
+    {
+      "type": "twitch_set_stream_info",
+      "title": "ok",
+      "category": "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "type": "twitch_set_stream_info",
+      "title": "ok",
+      "category": null
+    },
+    {
+      "type": "twitch_create_stream_marker",
+      "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "type": "twitch_create_stream_marker",
+      "description": null
+    },
+    {
+      "type": "twitch_create_clip",
+      "confirm": "press_twice"
     }
   ]
 }

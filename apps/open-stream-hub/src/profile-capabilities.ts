@@ -66,6 +66,10 @@ export interface ProfileCapabilities {
   // Streamlabs Desktop actions, one plain-language entry each (names shown clipped), in profile order. Going live,
   // recording and loading another scene collection raise the risk to elevated, like their OBS counterparts.
   streamlabs: string[];
+  // Twitch actions for the signed-in user's own channel, one plain-language entry each (text shown clipped), in
+  // profile order. They reach api.twitch.tv and id.twitch.tv over the internet. Playing an ad and changing the
+  // stream title/category are audience-facing and raise the risk to elevated, like going live on OBS.
+  twitch: string[];
   // The steps of every distinct multi_action, in profile order.
   sequences: StepAction[][];
   // The steps of every distinct macro, in profile order.
@@ -242,6 +246,8 @@ const obsOpSets: Record<string, string[]> = {
   obs_input_mute: ['toggle', 'mute', 'unmute'], obs_media_source: ['play_pause', 'play_stop', 'play_restart', 'stop'],
   obs_stream: outputOps, obs_record: [...outputOps, 'pause', 'resume', 'toggle_pause'],
   obs_studio_mode: ['toggle', 'on', 'off'], obs_filter: ['toggle', 'on', 'off'], obs_source_visibility: ['toggle', 'on', 'off'],
+  twitch_emote_mode: ['toggle', 'on', 'off'], twitch_followers_mode: ['toggle', 'on', 'off'], twitch_slow_mode: ['toggle', 'on', 'off'],
+  twitch_subscriber_mode: ['toggle', 'on', 'off'], twitch_shield_mode: ['toggle', 'on', 'off'],
 };
 const opWord = (op: unknown, type: string) => typeof op === 'string' && obsOpSets[type]?.includes(op) ? op : `${clipped(String(op), 20)} (unrecognised)`;
 // A Streamlabs audio op is a one-key object; anything else (a hand-edited profile) is shown clipped and flagged.
@@ -266,6 +272,24 @@ const streamlabsLine = (action: Record<string, unknown>): string => {
     default: return `Streamlabs audio source ${quoted(action.source)}: ${streamlabsAudioWord(action.op)}`;
   }
 };
+// The twitch_* actions: text fields are shown clipped (and made visible) like snippets; the op is a closed word; the
+// durations are numbers. Playing an ad and setting the stream info are audience-facing (handled in profileCapabilities).
+const twitchLine = (action: Record<string, unknown>): string => {
+  switch (action.type) {
+    case 'twitch_chat_message': return `Twitch chat message ${quoted(action.message)} on your own channel`;
+    case 'twitch_clear_chat': return 'Twitch clear chat: delete every chat message on your own channel';
+    case 'twitch_emote_mode': return `Twitch emote-only chat: ${opWord(action.op, 'twitch_emote_mode')}`;
+    case 'twitch_followers_mode': return `Twitch followers-only chat: ${opWord(action.op, 'twitch_followers_mode')}${Number.isInteger(action.duration_minutes) ? ` (minimum follow ${String(action.duration_minutes)} min)` : ''}`;
+    case 'twitch_slow_mode': return `Twitch slow mode: ${opWord(action.op, 'twitch_slow_mode')}${Number.isInteger(action.duration_seconds) ? ` (${String(action.duration_seconds)} s between messages)` : ''}`;
+    case 'twitch_subscriber_mode': return `Twitch subscriber-only chat: ${opWord(action.op, 'twitch_subscriber_mode')}`;
+    case 'twitch_shield_mode': return `Twitch shield mode: ${opWord(action.op, 'twitch_shield_mode')}`;
+    case 'twitch_play_ad': return `Twitch play a ${[30, 60, 90, 120, 150, 180].includes(Number(action.length_seconds)) ? String(action.length_seconds) : `${clipped(String(action.length_seconds), 20)} (unrecognised)`}-second commercial on your channel (it must be live)`;
+    case 'twitch_set_stream_info': return `Twitch set the stream title to ${quoted(action.title)}${typeof action.category === 'string' ? ` and the category to ${quoted(action.category)} (resolved by name at run time)` : ''} on your channel`;
+    case 'twitch_create_stream_marker': return `Twitch create a stream marker${typeof action.description === 'string' ? ` ${quoted(action.description)}` : ''} on your channel (it must be live)`;
+    case 'twitch_create_clip': return 'Twitch create a clip of your channel (it must be live)';
+    default: return 'Twitch open the last created clip of this run in the browser';
+  }
+};
 
 export function profileCapabilities(profile: Profile): ProfileCapabilities {
   const counts: Partial<Record<ActionKind, number>> = {};
@@ -283,6 +307,7 @@ export function profileCapabilities(profile: Profile): ProfileCapabilities {
   const obsItems = new Set<string>();
   const obsReloads = new Set<string>();
   const streamlabs = new Set<string>();
+  const twitch = new Set<string>();
   let liveOutput = false;
   const sequences = new Map<string, StepAction[]>();
   const macros = new Map<string, MacroStep[]>();
@@ -388,6 +413,15 @@ export function profileCapabilities(profile: Profile): ProfileCapabilities {
         if (kind === 'streamlabs_record' || kind === 'streamlabs_stream' || (kind === 'streamlabs_scene' && typeof action.collection === 'string')) liveOutput = true;
         for (const name of [action.scene, action.source, action.collection]) if (codePoints(String(name ?? '')) > maxShownChars) reasons.add(tooLongReason);
         break;
+      // Twitch Helix calls to api.twitch.tv / id.twitch.tv for the signed-in user's own channel. Playing an ad and
+      // changing the stream title/category are visible to the audience, so they are elevated like going live.
+      case 'twitch_chat_message': case 'twitch_clear_chat': case 'twitch_emote_mode': case 'twitch_followers_mode':
+      case 'twitch_slow_mode': case 'twitch_subscriber_mode': case 'twitch_shield_mode': case 'twitch_play_ad':
+      case 'twitch_set_stream_info': case 'twitch_create_stream_marker': case 'twitch_create_clip': case 'twitch_open_last_clip':
+        twitch.add(twitchLine(action));
+        if (kind === 'twitch_play_ad' || kind === 'twitch_set_stream_info') liveOutput = true;
+        for (const text of [action.message, action.title, action.category, action.description]) if (codePoints(String(text ?? '')) > maxShownChars) reasons.add(tooLongReason);
+        break;
       case 'system': if (action.command === 'screenshot') screenshot = true; else undoRedo = true; break;
       case 'conditional': {
         // A plugin condition asks the plugin when the if / else runs: named like a plugin action, and high risk.
@@ -452,6 +486,7 @@ export function profileCapabilities(profile: Profile): ProfileCapabilities {
     obsItems: [...obsItems],
     obsReloads: [...obsReloads],
     streamlabs: [...streamlabs],
+    twitch: [...twitch],
     sequences: [...sequences.values()],
     macros: [...macros.values()],
     risk: reasons.size > 0 ? 'high' : elevated ? 'elevated' : 'normal',
@@ -529,6 +564,10 @@ export function stepLabel(step: StepAction): string {
     case 'obs_record': return `OBS recording: ${opWord(step.op, 'obs_record')}`;
     case 'streamlabs_record': case 'streamlabs_stream': case 'streamlabs_studio_mode': case 'streamlabs_transition':
     case 'streamlabs_scene': case 'streamlabs_source_visibility': case 'streamlabs_audio': return streamlabsLine(step);
+    case 'twitch_chat_message': case 'twitch_clear_chat': case 'twitch_emote_mode': case 'twitch_followers_mode':
+    case 'twitch_slow_mode': case 'twitch_subscriber_mode': case 'twitch_shield_mode': case 'twitch_play_ad':
+    case 'twitch_set_stream_info': case 'twitch_create_stream_marker': case 'twitch_create_clip': case 'twitch_open_last_clip':
+      return twitchLine(step);
     case 'text': {
       const preview = snippetPreview(typeof step.text === 'string' ? step.text : '');
       return `Paste “${preview.text}”${preview.more ? `… (${preview.more} more characters not shown)` : ''}${step.press_enter ? ', then press Return' : ''}`;
@@ -579,6 +618,7 @@ export function capabilityLines(capabilities: ProfileCapabilities): string[] {
   if (capabilities.obsItems.length) lines.push(`Changes OBS filters or source visibility through the OBS WebSocket on this Mac (when OBS is turned on in Settings): ${capabilities.obsItems.join('; ')}.`);
   if (capabilities.obsReloads.length) lines.push(`Switches the OBS scene collection or profile through the OBS WebSocket on this Mac (when OBS is turned on in Settings); OBS reloads and this can interrupt a live stream or recording: ${capabilities.obsReloads.join('; ')}.`);
   if (capabilities.streamlabs.length) lines.push(`Controls Streamlabs Desktop through its Remote Control API on this Mac (when Streamlabs is turned on in Settings): ${capabilities.streamlabs.join('; ')}.`);
+  if (capabilities.twitch.length) lines.push(`Sends requests to Twitch over the internet (api.twitch.tv and id.twitch.tv), for the channel you sign in to in Settings: ${capabilities.twitch.join('; ')}.`);
   if (sum(counts, ['volume', 'set_volume', 'toggle_mute', 'volume_from_position'])) lines.push('Changes the output volume or mute.');
   if (counts.mic_input_volume_from_position) lines.push('Sets the microphone input volume from a fader.');
   if (capabilities.mediaKeys) lines.push('Sends media keys (play/pause, next, previous) to whichever app controls playback. macOS may ask for Accessibility permission.');

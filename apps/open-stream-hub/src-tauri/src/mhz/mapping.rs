@@ -11,7 +11,7 @@ use super::json::Node;
 use cooltek_sdk_service::{
     Action, Binding, DialBinding, DialFunction, Gesture, KeypadBinding, KeypadLayout, KeypadPage,
     KeypadTile, MediaCommand, Modifier, Profile, ProfileDirection, ServiceModule, SystemCommand,
-    is_invisible_text_character,
+    TwitchModeOp, is_invisible_text_character,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -323,10 +323,9 @@ fn json_len(text: &str) -> usize {
 
 fn class_reason(func: &str) -> String {
     let reason = match func {
-        "chat-message" => {
-            "Twitch chat messages are not imported: the text would be posted to a network service"
+        f if TWITCH.contains(&f) => {
+            "Twitch actions are imported on keys and in multi-tasking steps only"
         }
-        f if TWITCH.contains(&f) => "Twitch integration is not supported",
         f if OBS.contains(&f) => "OBS integration is not supported",
         f if MASTER_CTRL.contains(&f) => "Master CTRL integration is not supported",
         f if id_like(f, "streamlabs-") => "Streamlabs integration is not supported",
@@ -628,6 +627,13 @@ fn payload_bytes(action: &Action) -> usize {
     match action {
         Action::Text { text, .. } => json_len(text),
         Action::OpenUrl { url } => json_len(url),
+        Action::TwitchChatMessage { message } => json_len(message),
+        Action::TwitchSetStreamInfo { title, category } => {
+            json_len(title) + category.as_deref().map_or(0, json_len)
+        }
+        Action::TwitchCreateStreamMarker { description } => {
+            description.as_deref().map_or(0, json_len)
+        }
         Action::MultiAction { actions } => actions.iter().map(payload_bytes).sum(),
         Action::Conditional {
             then, otherwise, ..
@@ -705,6 +711,15 @@ impl Mapper {
     fn texts(action: &Action) -> Vec<&str> {
         match action {
             Action::Text { text, .. } => vec![text.as_str()],
+            Action::TwitchChatMessage { message } => vec![message.as_str()],
+            Action::TwitchSetStreamInfo { title, category } => {
+                let mut texts = vec![title.as_str()];
+                texts.extend(category.as_deref());
+                texts
+            }
+            Action::TwitchCreateStreamMarker { description } => {
+                description.as_deref().into_iter().collect()
+            }
             Action::MultiAction { actions } => actions.iter().flat_map(Self::texts).collect(),
             _ => Vec::new(),
         }
@@ -1254,7 +1269,162 @@ impl Mapper {
                 unsupported("navigation cannot be a step of a sequence")
             }
             func if is_preset(func) => self.preset(func, node),
+            func if TWITCH.contains(&func) => self.twitch(func, node),
             func => unsupported(class_reason(func)),
+        }
+    }
+
+    /// One of the twelve official Twitch actions (keypad and multi-tasking
+    /// steps). The stored fields follow the official app's profile format;
+    /// every toggle also becomes our on/off choice in the editor.
+    fn twitch(&mut self, func: &str, node: &Node) -> Mapping {
+        let toggle_note = "the official action only toggles; the editor also offers on and off";
+        match func {
+            "chat-message" => {
+                let Some(message) = node.get("twitchMessage").str().filter(|m| !m.is_empty())
+                else {
+                    return unsupported("no chat message is stored");
+                };
+                let detail = Some(format!("<{} chars>", message.chars().count()));
+                let action = Action::TwitchChatMessage {
+                    message: clean(message, Action::MAX_TWITCH_MESSAGE_CHARS * 4),
+                };
+                if action.validate().is_err() {
+                    return Mapping::Unbound {
+                        dangerous: false,
+                        reason: "the stored chat message is not valid for Twitch chat".into(),
+                        detail,
+                    };
+                }
+                Mapping::Mapped {
+                    action,
+                    lossy: false,
+                    reason: "posts the stored text to your own Twitch chat when pressed".into(),
+                    high_risk: false,
+                    detail,
+                }
+            }
+            "clear-chat" => mapped(
+                Action::TwitchClearChat,
+                false,
+                "clears every chat message of your own channel",
+            ),
+            "emote-chat" => mapped(
+                Action::TwitchEmoteMode {
+                    op: TwitchModeOp::Toggle,
+                },
+                true,
+                toggle_note,
+            ),
+            "followers-chat" => match node.get("followersChatDuration").index() {
+                Some(minutes) if minutes <= u64::from(Action::MAX_TWITCH_FOLLOWER_MINUTES) => {
+                    mapped(
+                        Action::TwitchFollowersMode {
+                            op: TwitchModeOp::Toggle,
+                            duration_minutes: minutes as u32,
+                        },
+                        true,
+                        format!("{toggle_note}; the follow time is {minutes} minutes"),
+                    )
+                }
+                _ => unsupported("the stored follow time is missing or out of range"),
+            },
+            "slow-chat" => match node.get("slowChatDuration").index() {
+                Some(seconds)
+                    if (u64::from(Action::MIN_TWITCH_SLOW_SECONDS)
+                        ..=u64::from(Action::MAX_TWITCH_SLOW_SECONDS))
+                        .contains(&seconds) =>
+                {
+                    mapped(
+                        Action::TwitchSlowMode {
+                            op: TwitchModeOp::Toggle,
+                            duration_seconds: seconds as u32,
+                        },
+                        true,
+                        format!("{toggle_note}; the wait is {seconds} seconds"),
+                    )
+                }
+                _ => unsupported("the stored slow-mode wait is missing or out of range"),
+            },
+            "sub-chat" => mapped(
+                Action::TwitchSubscriberMode {
+                    op: TwitchModeOp::Toggle,
+                },
+                true,
+                toggle_note,
+            ),
+            "shield-mode" => mapped(
+                Action::TwitchShieldMode {
+                    op: TwitchModeOp::Toggle,
+                },
+                true,
+                toggle_note,
+            ),
+            "play-ad" => match node.get("adDuration").index() {
+                Some(seconds) if Action::TWITCH_AD_LENGTHS.contains(&(seconds as u32)) => mapped(
+                    Action::TwitchPlayAd {
+                        length_seconds: seconds as u32,
+                    },
+                    false,
+                    format!(
+                        "runs a {seconds}-second ad on your own channel; the channel must be live"
+                    ),
+                ),
+                _ => unsupported("the stored ad length is not one Twitch accepts"),
+            },
+            "stream-game-title" => {
+                let Some(title) = node
+                    .get("streamGameInfoTitle")
+                    .str()
+                    .filter(|t| !t.is_empty())
+                else {
+                    return unsupported("no stream title is stored");
+                };
+                if node.get("selectedGameId").is_present() {
+                    // The official file stores an IGDB id, which only the
+                    // official app can resolve (through a second host); the
+                    // category is left for the editor to pick by name.
+                }
+                let action = Action::TwitchSetStreamInfo {
+                    title: clean(title, Action::MAX_TWITCH_TITLE_CHARS * 4),
+                    category: None,
+                };
+                if action.validate().is_err() {
+                    return unsupported("the stored stream title is not valid for Twitch");
+                }
+                Mapping::Mapped {
+                    action,
+                    lossy: true,
+                    reason: "sets the stream title; the stored game (an IGDB id) was dropped, pick the category in the editor".into(),
+                    high_risk: false,
+                    detail: Some(format!("<{} chars>", title.chars().count())),
+                }
+            }
+            "create-stream-marker" => {
+                let description = node.get("desc").str().filter(|d| !d.is_empty());
+                let action = Action::TwitchCreateStreamMarker {
+                    description: description.map(|d| clean(d, Action::MAX_TWITCH_MARKER_CHARS * 4)),
+                };
+                if action.validate().is_err() {
+                    return unsupported("the stored marker description is not valid for Twitch");
+                }
+                mapped(
+                    action,
+                    false,
+                    "creates a stream marker on your own channel; the channel must be live",
+                )
+            }
+            "create-clip" => mapped(
+                Action::TwitchCreateClip,
+                false,
+                "creates a clip of your own channel; the channel must be live",
+            ),
+            "open-last-clip" => mapped(
+                Action::TwitchOpenLastClip,
+                false,
+                "opens the clip this run created last, in the browser",
+            ),
+            _ => unsupported(class_reason(func)),
         }
     }
 

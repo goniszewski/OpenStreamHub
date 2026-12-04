@@ -42,6 +42,7 @@ export interface Draft {
   contentHash?: string | null;
 }
 
+export type NoticeTone = 'success' | 'error';
 // An action offered beside a notice, such as Undo after a drop replaced a binding.
 export interface NoticeAction { label: string; run(): void }
 
@@ -56,6 +57,8 @@ export interface SessionState {
   error: string | null;
   notice: string | null;
   noticeAction: NoticeAction | null;
+  // How the notice is styled; every notice write resets it to success.
+  noticeTone: NoticeTone;
   validation: Validation;
   replay: ReplaySession;
   preview: Preview;
@@ -192,7 +195,7 @@ export class ProfileSession {
     this.state = {
       draft: { ...draft, savedSnapshot: stableStringify(draft.profile) }, draftGeneration: 0,
       profiles: [], unreadable: [], storagePath: '', ready: !desktop, bootstrapError: null,
-      busy: desktop ? 'Opening profiles' : null, error: null, notice: null, noticeAction: null, validation: 'idle',
+      busy: desktop ? 'Opening profiles' : null, error: null, notice: null, noticeAction: null, noticeTone: 'success', validation: 'idle',
       replay: { status: 'idle' }, preview: { status: 'idle' }, keypadPreview: { status: 'idle' }, pendingIntent: null,
       duplicatePrompt: false, restorePrompt: null, importError: null, mhzImport: null, mhzReportOpen: false, importFlagsError: null, exportResult: null, canUndo: false, canRedo: false, undoLabels: [], redoLabels: [],
       autosave: true, autosaveBlocked: false, versions: null, versionsId: null, versionsError: null,
@@ -204,7 +207,10 @@ export class ProfileSession {
 
   private set(patch: Partial<SessionState>) {
     // A notice write drops a stale notice action unless it carries a fresh one.
-    const cleared = 'notice' in patch && patch.noticeAction === undefined ? { noticeAction: null } : {};
+    const cleared = {
+      ...('notice' in patch && patch.noticeAction === undefined ? { noticeAction: null } : {}),
+      ...('notice' in patch && patch.noticeTone === undefined ? { noticeTone: 'success' as const } : {}),
+    };
     const previous = this.state.draft;
     this.state = { ...this.state, ...cleared, ...patch };
     if (this.state.draft !== previous) this.observeDraft();
@@ -351,7 +357,7 @@ export class ProfileSession {
   // A new profile opens in the editor only. Choosing it in the profile picker is what runs it on the modules.
   private openNote() { return this.desktop ? 'It is open in the editor, not running on the modules yet. Choose it in the profile picker to run it.' : 'It is now the open profile.'; }
   setError(error: string | null) { this.set({ error }); }
-  setNotice(notice: string | null, action?: NoticeAction) { this.set({ notice, ...(action ? { noticeAction: action } : {}) }); }
+  setNotice(notice: string | null, action?: NoticeAction, noticeTone: NoticeTone = 'success') { this.set({ notice, noticeTone, ...(action ? { noticeAction: action } : {}) }); }
 
   // Replaces the draft profile and records the change for undo. Results computed
   // from the old draft are discarded. An optional `key` names the edited field:
@@ -665,7 +671,25 @@ export class ProfileSession {
       null, created => this.invoke<StoredProfile>('create_pack_profile', { profile: created }));
   }
 
+  // Opens the profile manager, where an imported profile is allowed; set by the app, which owns that sheet.
+  openImportReview?: () => void;
+
   setImportError(importError: string | null) { this.set({ importError }); }
+
+  // Puts a button beside the import notice that leads to the Allow button of the profile just imported.
+  private offerImportReview() {
+    const open = this.openImportReview;
+    const { profileId } = this.state.draft;
+    const { notice } = this.state;
+    if (!open || !profileId || notice === null) return;
+    this.setNotice(notice, {
+      label: 'Review and allow',
+      run: () => this.guard('review the imported profile', () => {
+        if (this.state.draft.profileId === profileId) open();
+        else void this.load(profileId).then(open);
+      }),
+    });
+  }
 
   // Validates file text completely before anything is created or changed.
   async importProfile(text: string) {
@@ -678,20 +702,24 @@ export class ProfileSession {
       this.set({ importError: reason instanceof ImportError ? reason.message : `This file is not a valid profile: ${errorMessage(reason)}` });
       return;
     }
-    // The backend creates it: one that opens a terminal and runs a command, runs a program, or answers AI agent prompts, is dry run
-    // only until the user reviews it and allows it to execute actions (import_flags::needs_review decides; this only
-    // words the notice).
+    // The backend creates it: one that opens a terminal and runs a command, runs a program, asks a plugin, posts a Twitch
+    // chat message or answers AI agent prompts is dry run only until the user reviews it and allows it to execute
+    // actions (import_flags::needs_review decides; this only words the notice).
     const capabilities = profileCapabilities(profile);
     const reviewed = capabilities.terminalCommands.length > 0 ? 'It opens a terminal and runs a command'
       : capabilities.programs.length > 0 ? 'It runs a program'
       : capabilities.plugins.length > 0 ? 'It asks a plugin to act'
       : capabilities.pluginChecks.length > 0 ? 'It asks a plugin to check something'
+      : capabilities.twitch.some(line => line.startsWith('Twitch chat message ')) ? 'It posts a Twitch chat message'
       : capabilities.answersAgentPrompts ? 'It answers AI agent permission prompts' : null;
     this.guard('import this profile', () => {
       void this.createProfile(() => profile, 'Importing profile', importName,
         name => reviewed ? `Imported ${name}. ${reviewed}, so it runs as a dry run until you review it and allow it to execute actions in the profile manager.` : `Imported ${name}. ${this.openNote()}`,
         null, created => this.invoke<StoredProfile>('import_profile', { profile: created }))
-        .then(failure => { if (failure) this.set({ importError: `Could not import the profile: ${failure}` }); });
+        .then(failure => {
+          if (failure) this.set({ importError: `Could not import the profile: ${failure}` });
+          else if (reviewed) this.offerImportReview();
+        });
     });
   }
 
@@ -764,6 +792,19 @@ export class ProfileSession {
       const exportResult = await this.invoke<ExportResult>('export_profile', { request: { profile: snapshot, sourceProfileId: this.state.draft.sourceId ?? null } });
       this.set({ exportResult });
     } catch (reason) { this.set({ error: `Could not export profile: ${errorMessage(reason)}` }); }
+    finally { this.set({ busy: null }); }
+  }
+
+  // The same export in the official MasterHUB .mhz format: the backend refuses, listing every control it cannot represent,
+  // when the profile holds an action the official format has no equivalent for.
+  async exportMhz() {
+    if (!this.state.ready || this.state.busy !== null) return;
+    const snapshot = structuredClone(this.state.draft.profile);
+    this.set({ busy: 'Exporting .mhz', error: null, notice: null, exportResult: null });
+    try {
+      const exportResult = await this.invoke<ExportResult>('export_mhz', { request: { profile: snapshot, sourceProfileId: this.state.draft.sourceId ?? null } });
+      this.set({ exportResult });
+    } catch (reason) { this.set({ error: `Could not export .mhz: ${errorMessage(reason)}` }); }
     finally { this.set({ busy: null }); }
   }
 

@@ -125,8 +125,10 @@ function sessionEntry(previous: SessionInfo | undefined, next: SessionInfo, at: 
   const info = (text: string): ActivityEntry => ({ kind: 'info', text, at });
   switch (next.phase) {
     case 'suspended': return info(next.reason === 'sleep' || next.reason === null ? 'Mac went to sleep — actions paused' : `Paused: ${reasonLabels[next.reason]}`);
-    case 'waiting_for_device': return info(`Waiting for ${next.module} to reconnect`);
-    case 'reconnecting': return info(isProfileReason(next.reason) ? 'Restarting with the new profile' : next.reason === 'run_mode' ? 'Restarting: the run mode was switched' : `Reconnecting (attempt ${next.attempt}/${maxReconnectAttempts})`);
+    case 'waiting_for_device': return info(`Waiting for ${next.module} to reconnect${next.detail ? ` (${clip(next.detail)})` : ''}`);
+    case 'reconnecting': return info(isProfileReason(next.reason) ? 'Restarting with the new profile' : next.reason === 'run_mode' ? 'Restarting: the run mode was switched'
+      // The app's own reset of a module that was in its built-in mode (session::REENUMERATING): not a crash retry.
+      : next.attempt === 0 && next.reason === null && next.detail ? `Reconnecting: ${clip(next.detail)}` : `Reconnecting (attempt ${next.attempt}/${maxReconnectAttempts})`);
     case 'needs_confirmation': return info(isProfileReason(next.reason) ? 'Paused for the new profile: confirm to resume actions' : 'Paused: confirm to resume actions');
     case 'stopped': {
       const text = `Paused: ${next.reason ? reasonLabels[next.reason] : 'ended'}${next.detail ? ` (${clip(next.detail)})` : ''}`;
@@ -233,6 +235,19 @@ function describeAction(action: unknown): string {
       const what = typeof op.set === 'number' ? `level ${op.set}%` : typeof op.adjust === 'number' ? `level ${op.adjust > 0 ? '+' : ''}${op.adjust}%` : str(op.mute) ?? '?';
       return `Streamlabs audio ${what} (${nameChars(action, 'source')} characters)`;
     }
+    // Twitch: the same rule — message, title, category and description are user text, so only lengths; the op is a
+    // closed word and the durations are numbers (the service logs *_chars for the text fields).
+    case 'twitch_chat_message': return `Twitch chat message (${nameChars(action, 'message')} characters)`;
+    case 'twitch_clear_chat': return 'Twitch clear chat';
+    case 'twitch_emote_mode': case 'twitch_subscriber_mode': case 'twitch_shield_mode':
+      return `Twitch ${action.type === 'twitch_emote_mode' ? 'emote-only' : action.type === 'twitch_subscriber_mode' ? 'subscriber-only' : 'shield'} mode ${str(action.op) ?? '?'}`;
+    case 'twitch_followers_mode': return `Twitch followers-only mode ${str(action.op) ?? '?'} (${typeof action.duration_minutes === 'number' ? `${action.duration_minutes} min` : '?'})`;
+    case 'twitch_slow_mode': return `Twitch slow mode ${str(action.op) ?? '?'} (${typeof action.duration_seconds === 'number' ? `${action.duration_seconds} s` : '?'})`;
+    case 'twitch_play_ad': return `Twitch play ad (${typeof action.length_seconds === 'number' ? `${action.length_seconds} s` : '?'})`;
+    case 'twitch_set_stream_info': return `Twitch stream title (${nameChars(action, 'title')}${typeof action.category === 'string' ? ` + ${nameChars(action, 'category')}` : ''} characters)`;
+    case 'twitch_create_stream_marker': return `Twitch stream marker (${typeof action.description === 'string' ? `${nameChars(action, 'description')} characters` : 'no description'})`;
+    case 'twitch_create_clip': return 'Twitch create clip';
+    case 'twitch_open_last_clip': return 'Twitch open last clip';
     case 'conditional': return isObject(action.when) ? `conditional (${Object.keys(action.when)[0] ?? '?'})` : 'conditional';
     case 'multi_action': return Array.isArray(action.actions) ? `multi-action [${action.actions.slice(0, 8).map(step => isObject(step) && step.type === 'multi_action' ? 'multi-action' : describeAction(step)).join(', ')}]` : 'multi-action';
     // The recorded keys read like typed text, so like a text snippet only the
@@ -297,6 +312,9 @@ export function summarizeRecord(record: unknown, at: number, execute = true): Ac
     case 'timer_alert_failed': return entry('action_failed', `Countdown alert failed (${describeAction(record.action)}): ${clip(str(record.error) ?? 'unknown error')}`);
     case 'timer_alert_warning': return entry('info', `Countdown alert warning (${describeAction(record.action)}): ${clip(str(record.warning) ?? 'no details')}`);
     case 'service_end': {
+      // The module was in its built-in mode: the session manager resets it and starts again, or asks for a replug, so
+      // this is a log line, not an error.
+      if (record.reason === 'software_mode_ignored') return entry('info', 'The module was in its built-in mode and did not take the request to drive its screen.');
       const error = str(record.error);
       if (error) return entry('error', `Service ended with an error: ${clip(error)}`);
       return entry('info', `Service ended (${str(record.reason) ?? 'finished'}).`);

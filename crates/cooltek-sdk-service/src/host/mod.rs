@@ -2,7 +2,7 @@
 //!
 //! [`HostDispatcher`] owns what does not depend on the operating system:
 //! validation, `multi_action` sequences and their deadline, conditionals,
-//! variables, OBS, Streamlabs, plugins and `run_program`. Everything that
+//! variables, OBS, Streamlabs, Twitch, plugins and `run_program`. Everything that
 //! talks to the system goes through a [`Host`]: audio ([`AudioHost`]), key
 //! events ([`KeyInjector`]), opening apps, URLs and terminals ([`Launcher`]),
 //! system commands and the focused app ([`SystemHost`]) and timer alerts
@@ -25,6 +25,7 @@ use crate::{
     obs::{OBS_UNAVAILABLE, ObsClient},
     plugin::{PLUGIN_UNAVAILABLE, PluginBridge},
     streamlabs::{STREAMLABS_UNAVAILABLE, StreamlabsClient},
+    twitch::{TWITCH_DISABLED, TWITCH_UNAVAILABLE, TwitchClient},
 };
 use process::{ProcessRequest, ProcessRunner, Sleeper, SystemSleeper};
 use std::{
@@ -133,6 +134,8 @@ pub struct HostDispatcher<H: Host> {
     pub(crate) obs: Option<ObsClient>,
     /// The loopback Streamlabs client for `streamlabs_*`, when this run has one.
     pub(crate) streamlabs: Option<StreamlabsClient>,
+    /// The Twitch client for `twitch_*`, when this run has a client id and tokens.
+    pub(crate) twitch: Option<TwitchClient>,
     /// The service state handed over before the current action.
     pub(crate) service_state: ServiceState,
     /// Current values of the declared variables, shared with the control channel.
@@ -156,6 +159,7 @@ impl<H: Host> HostDispatcher<H> {
             host,
             obs: None,
             streamlabs: None,
+            twitch: None,
             service_state: ServiceState::default(),
             variables: Default::default(),
             plugins: None,
@@ -177,6 +181,14 @@ impl<H: Host> HostDispatcher<H> {
     /// ([`STREAMLABS_UNAVAILABLE`]) and a direct dispatch does no I/O.
     pub fn with_streamlabs(mut self, streamlabs: Option<StreamlabsClient>) -> Self {
         self.streamlabs = streamlabs;
+        self
+    }
+
+    /// Runs `twitch_*` actions through `twitch`, like
+    /// [`HostDispatcher::with_obs`]. Without a client they are unavailable
+    /// ([`TWITCH_UNAVAILABLE`]) and a direct dispatch does no I/O.
+    pub fn with_twitch(mut self, twitch: Option<TwitchClient>) -> Self {
+        self.twitch = twitch;
         self
     }
 
@@ -311,6 +323,18 @@ impl<H: Host> HostDispatcher<H> {
             | Action::StreamlabsScene { .. }
             | Action::StreamlabsSourceVisibility { .. }
             | Action::StreamlabsAudio { .. } => self.streamlabs_action(action, None)?,
+            Action::TwitchChatMessage { .. }
+            | Action::TwitchClearChat
+            | Action::TwitchEmoteMode { .. }
+            | Action::TwitchFollowersMode { .. }
+            | Action::TwitchSlowMode { .. }
+            | Action::TwitchSubscriberMode { .. }
+            | Action::TwitchShieldMode { .. }
+            | Action::TwitchPlayAd { .. }
+            | Action::TwitchSetStreamInfo { .. }
+            | Action::TwitchCreateStreamMarker { .. }
+            | Action::TwitchCreateClip
+            | Action::TwitchOpenLastClip => self.twitch_action(action, None)?,
             Action::MultiAction { actions } => {
                 let deadline = self.process.now() + MULTI_ACTION_DEADLINE;
                 self.run_steps(actions, "multi_action", deadline)?;
@@ -384,6 +408,8 @@ impl<H: Host> HostDispatcher<H> {
                 self.obs_action(step, Some(deadline))
             } else if step.uses_streamlabs() {
                 self.streamlabs_action(step, Some(deadline))
+            } else if step.uses_twitch() {
+                self.twitch_action(step, Some(deadline))
             } else if matches!(step, Action::RunProgram { .. }) {
                 self.run_program(step, Some(deadline))
             } else if matches!(step, Action::Plugin { .. }) {
@@ -548,6 +574,40 @@ impl<H: Host> HostDispatcher<H> {
             ));
         }
         streamlabs.clone().with_timeout(remaining).run(action)
+    }
+
+    /// Runs a Twitch action like [`HostDispatcher::obs_action`] runs an OBS
+    /// one: within `deadline` when given, never beyond the client's own
+    /// [`crate::twitch::DEFAULT_TIMEOUT`]. `twitch_open_last_clip` sends no
+    /// request: it opens the last clip's URL through the host's validated
+    /// `open_url`, so it needs the host and not just the client.
+    fn twitch_action(
+        &mut self,
+        action: &Action,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<(), String> {
+        if matches!(action, Action::TwitchOpenLastClip) {
+            let twitch = self.twitch.as_ref().ok_or(TWITCH_UNAVAILABLE)?;
+            if twitch.is_disabled() {
+                return Err(TWITCH_DISABLED.into());
+            }
+            let url = twitch
+                .last_clip_url()
+                .ok_or("no clip was created in this run yet; nothing was opened")?;
+            return self.host.open_url(&mut self.process, &url);
+        }
+        let twitch = self.twitch.as_ref().ok_or(TWITCH_UNAVAILABLE)?;
+        let Some(deadline) = deadline else {
+            return twitch.run(action);
+        };
+        let remaining = deadline.saturating_duration_since(self.process.now());
+        if remaining.is_zero() {
+            return Err(format!(
+                "the multi_action's {} s overall deadline has passed; Twitch was not contacted",
+                MULTI_ACTION_DEADLINE.as_secs()
+            ));
+        }
+        twitch.clone().with_timeout(remaining).run(action)
     }
 
     /// Asks the app's plugin host to run a `plugin` action, with the
@@ -768,6 +828,9 @@ impl<H: Host> ActionDispatcher for HostDispatcher<H> {
             .or_else(|| {
                 (self.streamlabs.is_none() && action.uses_streamlabs())
                     .then_some(STREAMLABS_UNAVAILABLE)
+            })
+            .or_else(|| {
+                (self.twitch.is_none() && action.uses_twitch()).then_some(TWITCH_UNAVAILABLE)
             })
             .or_else(|| {
                 (self.plugins.is_none() && action.uses_plugins()).then_some(PLUGIN_UNAVAILABLE)

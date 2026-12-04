@@ -200,6 +200,15 @@ describe('summarizeRecord', () => {
     expect(at({ type: 'streamlabs_stream', confirm: 'press_twice' })).toContain('Streamlabs stream toggle (press twice)');
     expect(at({ type: 'streamlabs_transition' })).toContain('Streamlabs studio transition');
   });
+  it('logs a Twitch chat message by its length only', () => {
+    const at = (action: unknown) => summarizeRecord({ type: 'action_executed', event, action }, 1)!.text;
+    expect(at({ type: 'twitch_chat_message', message_chars: 14 })).toContain('Twitch chat message (14 characters)');
+    const old = at({ type: 'twitch_chat_message', message: 'Secret giveaway' });
+    expect(old).toContain('Twitch chat message (15 characters)');
+    expect(old).not.toContain('Secret');
+    expect(at({ type: 'multi_action', actions: [{ type: 'obs_scene', scene_chars: 4 }, { type: 'twitch_chat_message', message_chars: 3 }] }))
+      .toContain('multi-action [OBS scene (4 characters), Twitch chat message (3 characters)]');
+  });
   it('logs only the length of an OBS scene name, from redacted (scene_chars) and old (scene) records alike', () => {
     const at = (action: unknown) => summarizeRecord({ type: 'action_executed', event, action }, 1)!.text;
     const long = 'Interview guest cam with a very long name';
@@ -350,6 +359,22 @@ describe('session manager', () => {
     expect(texts(t)).toEqual(['Mac went to sleep — actions paused', 'Paused: confirm to resume actions', 'Waiting for m131e to reconnect',
       'Reconnecting (attempt 2/5)', 'Reconnected', 'Paused: the background helper exited (crashed)']);
     expect(run(t).entries.at(-1)!.kind).toBe('error');
+  });
+  it('says why a session waits for its module, such as a module that ignored software mode', async () => {
+    const t = await started();
+    const detail = 'The module did not take the request to let OpenStreamHub drive its screen. Unplug the module and plug it back in.';
+    session(t, 'waiting_for_device', { service_id: null, reason: 'service_exited', detail });
+    expect(texts(t).at(-1)).toBe(`Waiting for m131e to reconnect (${detail})`);
+  });
+  it('logs the reset of a module that was in its built-in mode quietly, as info', async () => {
+    const t = await started();
+    t.handlers['service://record']({ payload: { service_id: t.id, record: { type: 'service_end', reason: 'software_mode_ignored', error: 'the dial ignored the software-mode command' } } });
+    const detail = 'The module was in its built-in mode, so OpenStreamHub reset its USB connection; it reconnects in a moment.';
+    session(t, 'reconnecting', { service_id: null, detail });
+    session(t, 'running', { service_id: id2 });
+    expect(run(t).entries.slice(-3).map(entry => [entry.kind, entry.text])).toEqual([
+      ['info', 'The module was in its built-in mode and did not take the request to drive its screen.'],
+      ['info', `Reconnecting: ${detail}`], ['info', 'Reconnected']]);
   });
   it('a refused start ends the run once, without reconnect attempts or the service sentence', async () => {
     const t = await started();

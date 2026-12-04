@@ -12,7 +12,12 @@
 //! raw WebSocket endpoint that SockJS servers expose next to their framed
 //! transports, `/api/websocket`, and sends plain JSON-RPC text frames. Path
 //! and framing live only in [`API_PATH`] and [`rpc_message`]; nothing has
-//! been checked against a real Streamlabs Desktop yet.
+//! been checked against a real Streamlabs Desktop yet. Current state of that
+//! question: Node `sockjs` (Streamlabs Desktop's server) is expected to serve
+//! the raw endpoint at `<prefix>/websocket`, hence `/api/websocket`, but this
+//! has not been confirmed; [`StreamlabsClient::probe`] ("Test connection") is
+//! the connection check, and if the raw endpoint turns out to be absent the
+//! SockJS XHR-streaming/polling framing is needed instead.
 //!
 //! Security properties, as for OBS:
 //!
@@ -27,7 +32,9 @@
 //!   action shares one deadline (at most [`DEFAULT_TIMEOUT`]), lists are at
 //!   most [`crate::obs::MAX_LISTED_NAMES`] long and resource ids at most
 //!   [`MAX_RESOURCE_BYTES`]. Server text in an error is sanitized and only
-//!   shown for a request that carried no arguments.
+//!   shown for a service request that carried no arguments; a request on a
+//!   resource id or with arguments never shows it, so neither an id nor the
+//!   token can reach a log or a diagnostic through a reply.
 //! - **Names are data.** Scenes, collections, items and audio sources are
 //!   matched by exact name against what Streamlabs lists on the same
 //!   connection; only the ids and resource ids Streamlabs returned are sent
@@ -39,7 +46,10 @@ use serde_json::{Value, json};
 use std::{
     fmt,
     io::BufRead,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -52,6 +62,15 @@ pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_TOKEN_BYTES: usize = 256;
 /// Largest resource id or object id accepted from Streamlabs (and sent back).
 pub const MAX_RESOURCE_BYTES: usize = 512;
+/// The answer to an action run after the app turned Streamlabs off while the run lives.
+pub const STREAMLABS_DISABLED: &str = "Streamlabs was turned off in OpenStreamHub while this run was active; no action was taken (start the profile again to use Streamlabs)";
+
+/// The `streamlabs_disable` control request: the app's way to stop a running
+/// service from contacting Streamlabs once the user turned it off.
+pub fn disable_request() -> Value {
+    json!({"type": "streamlabs_disable"})
+}
+
 /// `action_unavailable` reason for a Streamlabs action in a run without a
 /// Streamlabs endpoint and token.
 pub const STREAMLABS_UNAVAILABLE: &str = "Streamlabs is not configured for this run (turn on Streamlabs in OpenStreamHub Settings and enter its API token, or pass --streamlabs-endpoint with --streamlabs-token-stdin); no action was taken";
@@ -220,6 +239,8 @@ pub struct StreamlabsClient {
     token: StreamlabsToken,
     timeout: Duration,
     cancellation: Option<Arc<AtomicBool>>,
+    /// Set by `streamlabs_disable`; shared by every clone and checked before each connection.
+    disabled: Arc<AtomicBool>,
 }
 
 impl StreamlabsClient {
@@ -230,7 +251,19 @@ impl StreamlabsClient {
             token,
             timeout: DEFAULT_TIMEOUT,
             cancellation: None,
+            disabled: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Stops this run (and every clone of the client) from connecting to
+    /// Streamlabs again: the app turned Streamlabs off while it lives.
+    pub fn disable(&self) {
+        self.disabled.store(true, Ordering::Release);
+    }
+
+    /// Whether [`StreamlabsClient::disable`] was called.
+    pub fn is_disabled(&self) -> bool {
+        self.disabled.load(Ordering::Acquire)
     }
 
     /// Shortens the per-action deadline; it never exceeds [`DEFAULT_TIMEOUT`].
@@ -269,6 +302,9 @@ impl StreamlabsClient {
         &self,
         script: impl FnOnce(&mut Session<'_>) -> Result<T, String>,
     ) -> Result<T, String> {
+        if self.is_disabled() {
+            return Err(STREAMLABS_DISABLED.into());
+        }
         let deadline = Instant::now() + self.timeout;
         let mut connection = Connection::open(
             SERVICE,
@@ -378,14 +414,40 @@ impl Session<'_> {
         }
     }
 
-    /// Calls `method` on `resource` and returns its `result`. Messages
-    /// without an id (events, promise results) are skipped. A method that
-    /// returns a promise answers with a `SUBSCRIPTION` object, returned as is.
+    /// Calls `method` on a fixed service `resource` and returns its `result`.
+    /// Messages without an id (events, promise results) are skipped. A method
+    /// that returns a promise answers with a `SUBSCRIPTION` object, returned
+    /// as is. The reply's error text is shown only when the request carried no
+    /// arguments: with arguments the server may repeat them, and the auth
+    /// request carries the token.
     fn call(
         &mut self,
         resource: &str,
         method: &'static str,
         args: &[Value],
+    ) -> Result<Value, String> {
+        self.call_inner(resource, method, args, args.is_empty())
+    }
+
+    /// Calls `method` on a `resourceId` Streamlabs returned, like
+    /// [`Session::call`], but the reply's error text is never shown: the id is
+    /// an internal identifier that must stay out of logs and diagnostics, and
+    /// a reply may repeat it even when the request carried no arguments.
+    fn call_on_id(
+        &mut self,
+        resource: &str,
+        method: &'static str,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        self.call_inner(resource, method, args, false)
+    }
+
+    fn call_inner(
+        &mut self,
+        resource: &str,
+        method: &'static str,
+        args: &[Value],
+        show_text: bool,
     ) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -398,7 +460,7 @@ impl Session<'_> {
             match message.get("id") {
                 None | Some(Value::Null) => continue,
                 Some(answer) if answer.as_u64() == Some(id) => {
-                    return check_response(&message, method, args.is_empty());
+                    return check_response(&message, method, show_text);
                 }
                 Some(_) => return Err("Streamlabs answered a different request".into()),
             }
@@ -413,8 +475,10 @@ fn check_response(message: &Value, method: &str, show_text: bool) -> Result<Valu
             .get("code")
             .and_then(Value::as_i64)
             .map_or_else(|| "no code".to_string(), |code| format!("code {code}"));
-        // A request with arguments may carry an id Streamlabs repeats, and
-        // the auth request carries the token: its text is never shown.
+        // The caller decides whether the text is safe to show: only a service
+        // request with no arguments shows it, sanitized. A request on a
+        // resource id or with arguments never does: the reply may repeat an
+        // id, and the auth request carries the token.
         let text = match error.get("message").and_then(Value::as_str) {
             Some(text) if show_text => format!(": {}", obs::sanitize(text)),
             _ => String::new(),
@@ -532,7 +596,7 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
             };
             for item in items {
                 let resource = id_field(item, "resourceId")?;
-                session.call(&resource, "setVisibility", &[json!(visible)])?;
+                session.call_on_id(&resource, "setVisibility", &[json!(visible)])?;
             }
             Ok(())
         }
@@ -541,19 +605,19 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
             let source = named(listed(&sources, "audio sources")?, source, "audio source")?;
             let resource = id_field(source, "resourceId")?;
             match op {
-                StreamlabsAudioOp::Set(percent) => session.call(
+                StreamlabsAudioOp::Set(percent) => session.call_on_id(
                     &resource,
                     "setDeflection",
                     &[json!(f64::from(*percent) / 100.0)],
                 ),
                 StreamlabsAudioOp::Adjust(step) => {
-                    let model = session.call(&resource, "getModel", &[])?;
+                    let model = session.call_on_id(&resource, "getModel", &[])?;
                     let current = model
                         .pointer("/fader/deflection")
                         .and_then(Value::as_f64)
                         .filter(|value| value.is_finite())
                         .ok_or("Streamlabs response has no fader deflection")?;
-                    session.call(
+                    session.call_on_id(
                         &resource,
                         "setDeflection",
                         &[json!(adjusted_deflection(current, *step))],
@@ -564,10 +628,10 @@ fn run_action(session: &mut Session<'_>, action: &Action) -> Result<(), String> 
                         ObsMuteOp::Mute => true,
                         ObsMuteOp::Unmute => false,
                         ObsMuteOp::Toggle => {
-                            !flag(&session.call(&resource, "getModel", &[])?, "muted")?
+                            !flag(&session.call_on_id(&resource, "getModel", &[])?, "muted")?
                         }
                     };
-                    session.call(&resource, "setMuted", &[json!(muted)])
+                    session.call_on_id(&resource, "setMuted", &[json!(muted)])
                 }
             }
             .map(drop)
@@ -910,6 +974,16 @@ mod tests {
 
     const TOKEN: &str = "s3cret-token-0123456789abcdef";
     const FAST: Duration = Duration::from_millis(600);
+
+    #[test]
+    fn a_disabled_client_never_connects_and_every_clone_is_disabled() {
+        let streamlabs = client(StreamlabsEndpoint::new("127.0.0.1", 1).unwrap());
+        let clone = streamlabs.clone();
+        streamlabs.disable();
+        assert!(clone.is_disabled());
+        let error = clone.run(&Action::StreamlabsRecord).unwrap_err();
+        assert_eq!(error, STREAMLABS_DISABLED);
+    }
 
     fn client(endpoint: StreamlabsEndpoint) -> StreamlabsClient {
         StreamlabsClient::new(endpoint, StreamlabsToken::new(TOKEN.into()).unwrap())
@@ -1387,6 +1461,77 @@ mod tests {
             error.ends_with("Streamlabs refused makeSceneActive (code -32000)"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_refused_call_on_a_resource_id_never_shows_the_reply_text() {
+        // getModel carries no arguments, but its resource is an id Streamlabs
+        // may repeat in the error: that text stays out of logs and diagnostics.
+        for action in [
+            audio_action(StreamlabsAudioOp::Adjust(5)),
+            audio_action(StreamlabsAudioOp::Mute(ObsMuteOp::Toggle)),
+        ] {
+            let (result, _) = run(
+                action,
+                vec![
+                    ok(audio()),
+                    Reply::Error(-32000, "AudioSource[\"mic\"] is not ready"),
+                ],
+            );
+            let error = result.unwrap_err();
+            assert!(
+                error.ends_with("Streamlabs refused getModel (code -32000)"),
+                "{error}"
+            );
+            assert!(!error.contains("AudioSource"), "{error}");
+            assert!(!error.contains("mic"), "{error}");
+        }
+        // A refused write on an audio resource (setDeflection, setMuted) hides
+        // the text the same way, as does a visibility write on an item resource.
+        for (action, replies) in [
+            (
+                audio_action(StreamlabsAudioOp::Set(40)),
+                vec![
+                    ok(audio()),
+                    Reply::Error(-32000, "AudioSource[\"mic\"] refused"),
+                ],
+            ),
+            (
+                audio_action(StreamlabsAudioOp::Adjust(5)),
+                vec![
+                    ok(audio()),
+                    ok(json!({"fader":{"deflection":0.5,"db":-3.0},"muted":false})),
+                    Reply::Error(-32000, "AudioSource[\"mic\"] refused"),
+                ],
+            ),
+            (
+                audio_action(StreamlabsAudioOp::Mute(ObsMuteOp::Mute)),
+                vec![
+                    ok(audio()),
+                    Reply::Error(-32000, "AudioSource[\"mic\"] refused"),
+                ],
+            ),
+        ] {
+            let (result, _) = run(action, replies);
+            let error = result.unwrap_err();
+            assert!(error.contains("code -32000"), "{error}");
+            assert!(!error.contains("AudioSource"), "{error}");
+            assert!(!error.contains("mic"), "{error}");
+        }
+        let (result, _) = run(
+            visibility("Camera", StreamlabsVisibilityOp::Show),
+            vec![
+                ok(scenes()),
+                Reply::Error(-32000, "SceneItem[\"a\",\"i1\"] vanished"),
+            ],
+        );
+        let error = result.unwrap_err();
+        assert!(
+            error.ends_with("Streamlabs refused setVisibility (code -32000)"),
+            "{error}"
+        );
+        assert!(!error.contains("SceneItem"), "{error}");
+        assert!(!error.contains("i1"), "{error}");
     }
 
     #[test]

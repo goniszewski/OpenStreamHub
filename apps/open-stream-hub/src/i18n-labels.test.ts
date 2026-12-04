@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mediaKeyLabels, mediaLabels, obsMediaOpLabels, obsMuteOpLabels, obsOperationLabels, obsOutputOpLabels, obsRecordOpLabels, obsReplayBufferOpLabels, obsSwitchOpLabels, profileDirectionLabels, streamlabsAudioModeLabels, streamlabsOperationLabels, streamlabsVisibilityOpLabels, systemLabels, timerSoundLabels } from './action-model';
+import { mediaKeyLabels, mediaLabels, obsMediaOpLabels, obsMuteOpLabels, obsOperationLabels, obsOutputOpLabels, obsRecordOpLabels, obsReplayBufferOpLabels, obsSwitchOpLabels, profileDirectionLabels, streamlabsAudioModeLabels, streamlabsOperationLabels, streamlabsVisibilityOpLabels, systemLabels, timerSoundLabels, twitchModeOpLabels, twitchOperationLabels } from './action-model';
 import { pickerEntries } from './action-picker-model';
 import { variableKindLabels } from './flow-model';
 import { chordLabel } from './key-capture-model';
@@ -11,6 +11,7 @@ import { obsConnectionLabels } from './obs-settings';
 import { permissionLabels } from './PermissionsPanel';
 import { reasonLabels } from './service-runner';
 import { streamlabsConnectionLabels } from './streamlabs-settings';
+import { twitchConnectionLabels, twitchSignInStatusLabels } from './twitch-settings';
 import { gestureLabels, replayLabels } from './ui-model';
 
 // `translate` falls back to the key itself, so a mistyped key would show up as 'labels.media.playPause'.
@@ -19,8 +20,8 @@ const catalogueKey = /^[a-z]+\.[A-Za-z.]+$/;
 const maps: Record<string, Record<string, string>> = {
   mediaKeyLabels, mediaLabels, systemLabels, profileDirectionLabels, timerSoundLabels, obsOutputOpLabels, obsSwitchOpLabels,
   obsMuteOpLabels, obsMediaOpLabels, obsRecordOpLabels, obsReplayBufferOpLabels, obsOperationLabels, streamlabsOperationLabels,
-  streamlabsVisibilityOpLabels, streamlabsAudioModeLabels, keyTextAlignLabels, variableKindLabels, knobOrientationLabels,
-  lightingScopeLabels, obsConnectionLabels, streamlabsConnectionLabels, reasonLabels, gestureLabels, replayLabels, outcomeLabels,
+  streamlabsVisibilityOpLabels, streamlabsAudioModeLabels, twitchOperationLabels, twitchModeOpLabels, keyTextAlignLabels, variableKindLabels, knobOrientationLabels,
+  lightingScopeLabels, obsConnectionLabels, streamlabsConnectionLabels, twitchConnectionLabels, twitchSignInStatusLabels, reasonLabels, gestureLabels, replayLabels, outcomeLabels,
   permissionLabels,
 };
 

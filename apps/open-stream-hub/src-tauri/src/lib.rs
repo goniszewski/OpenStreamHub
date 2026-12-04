@@ -41,6 +41,7 @@ mod streamlabs;
 #[cfg(test)]
 mod test_profiles;
 mod turns;
+mod twitch;
 mod updates;
 mod variable_carry;
 
@@ -73,6 +74,8 @@ struct AppState {
     obs: obs::ObsState,
     /// The Streamlabs endpoint setting and the held API token.
     streamlabs: streamlabs::StreamlabsState,
+    /// The Twitch setting, the held tokens and the sign-in; the only refresher.
+    twitch: std::sync::Arc<twitch::TwitchState>,
     /// Import records and the dry-run-only flag of imported profiles.
     imports: import_flags::ImportFlags,
     /// Serializes artwork jobs (a single-permit async lock), so concurrent
@@ -106,6 +109,7 @@ impl AppState {
         let obs = obs::ObsState::open(app_data.as_deref().map_err(Clone::clone));
         let streamlabs =
             streamlabs::StreamlabsState::open(app_data.as_deref().map_err(Clone::clone));
+        let twitch = twitch::TwitchState::open(app_data.as_deref().map_err(Clone::clone));
         let imports = import_flags::ImportFlags::open(app_data.as_deref().map_err(Clone::clone));
         Self {
             store: Mutex::new(store),
@@ -119,6 +123,7 @@ impl AppState {
             last_profiles,
             obs,
             streamlabs,
+            twitch,
             imports,
             artwork: tauri::async_runtime::Mutex::new(()),
         }
@@ -521,6 +526,76 @@ impl AppState {
         let mut result = export::export(&request.profile, app_data, export::now_seconds()?)?;
         result.dropped_secrets = dropped_secrets;
         Ok(result)
+    }
+
+    /// Writes an official MasterHUB `.mhz` export under `<app data>/exports/`,
+    /// next to the JSON export. The flag behaviour is exactly the JSON
+    /// export's: when the draft's source or content is dry-run only, the
+    /// exported content's hash is flagged (and pinned) before the file is
+    /// written, and with an unreadable import list nothing is exported. The
+    /// `.mhz` carries whatever the profile has (like the JSON export); plugin
+    /// secrets never leave. `mhz::export::build` refuses, with a per-item
+    /// report, any bound action the official format cannot represent. The
+    /// base serial for the entry name is resolved by the caller (the Tauri
+    /// command enumerates the connected hardware; unit tests pass it in, so
+    /// no test touches the HID layer), and `None` falls back to the
+    /// synthetic serial.
+    fn export_mhz(
+        &self,
+        request: ExportRequest,
+        base_serial: Option<String>,
+    ) -> Result<export::ExportResult, String> {
+        let app_data = self.app_data.as_deref().map_err(Clone::clone)?;
+        let mut request = request;
+        let given_hash = import_flags::content_hash(&request.profile);
+        let dropped_secrets = plugins::strip_secrets(&mut request.profile, app_data);
+        let hash = import_flags::content_hash(&request.profile);
+        self.with_store(|store| {
+            let records = self.imports.load()?;
+            let flagged = records.flagged_hashes.contains_key(&given_hash)
+                || request
+                    .source_profile_id
+                    .as_deref()
+                    .is_some_and(|id| records.dry_run_only().contains(id));
+            if flagged && request.profile.binding_count() > 0 {
+                self.imports.update(&saved_hashes(store)?, |records| {
+                    records.flag_hash(&hash, true);
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?;
+        replay::validate_profile(&request.profile)?;
+        // The entry name's base serial: the caller's first connected base,
+        // else a synthetic one (a file import remaps sections by position
+        // and never requires a matching serial).
+        let base_serial =
+            base_serial.unwrap_or_else(|| mhz::export::FALLBACK_BASE_SERIAL.to_owned());
+        // The entry name's numeric id: a CRC-32 of the saved profile's id
+        // when the draft came from one, else of the content (so it changes
+        // with each edit). Only a short, non-unique label — collisions are
+        // possible, and the importer never reads the id back.
+        let profile_id = match &request.source_profile_id {
+            Some(id) => u64::from(crc32fast::hash(id.as_bytes())),
+            None => u64::from(crc32fast::hash(
+                &serde_json::to_vec(&request.profile).map_err(|error| error.to_string())?,
+            )),
+        };
+        let bytes = mhz::export::build(&request.profile, profile_id, &base_serial)?;
+        let directory = app_data.join(export::DIRECTORY);
+        let (_, stamp) = diagnostics::utc_stamps(export::now_seconds()?);
+        let path = export::write_new(
+            &directory,
+            &export::mhz_file_name(&export::slug(&request.profile.name), &stamp),
+            &bytes,
+            "exported .mhz profile",
+        )?;
+        export::prune_per_slug(&directory, export::KEEP_EXPORTS, export::mhz_stamp);
+        Ok(export::ExportResult {
+            path: path.to_string_lossy().into_owned(),
+            bytes: bytes.len() as u64,
+            dropped_secrets,
+        })
     }
 
     /// Deletes a saved profile. Its import record (if any) becomes a
@@ -1043,6 +1118,61 @@ fn export_profile(
     state.export_profile(request)
 }
 
+/// The serial of the first connected MasterHUB base, for the `.mhz` entry
+/// name; None when no base is connected (the export then uses a synthetic
+/// serial, which a file import never requires to match).
+fn connected_base_serial() -> Option<String> {
+    let registry = cooltek_sdk_masterhub::DeviceRegistry::new().ok()?;
+    lighting::base_modules(&registry.devices())
+        .into_iter()
+        .find_map(|base| base.serial_number)
+}
+
+// Writes one profile as an official MasterHUB `.mhz` file under
+// `<app data>/exports/`, like the JSON export but in the official format.
+// Any bound action the official format cannot represent refuses the export
+// with a per-item report. The entry name's base serial is the first
+// connected base, else a synthetic one (a file import remaps sections by
+// position and never requires a matching serial); like every other hardware
+// access, the enumeration happens here at the command layer.
+#[tauri::command]
+fn export_mhz(
+    state: State<'_, AppState>,
+    request: ExportRequest,
+) -> Result<export::ExportResult, String> {
+    let base_serial = connected_base_serial();
+    state.export_mhz(request, base_serial)
+}
+
+/// `export_quick_map` arguments.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct QuickMapRequest {
+    svg: String,
+    profile_name: String,
+}
+
+// Writes the Quick map drawing as a local SVG file under `<app data>/exports/`.
+#[tauri::command]
+fn export_quick_map(
+    state: State<'_, AppState>,
+    request: QuickMapRequest,
+) -> Result<export::ExportResult, String> {
+    let app_data = state.app_data.as_deref().map_err(Clone::clone)?;
+    export::export_quick_map(
+        &request.svg,
+        &request.profile_name,
+        app_data,
+        export::now_seconds()?,
+    )
+}
+
+// Shows a saved Quick map in the Finder. Takes the file name `export_quick_map` returned, never a path.
+#[tauri::command(async)]
+fn reveal_quick_map(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    export::reveal_quick_map(state.app_data.as_deref().map_err(Clone::clone)?, &name)
+}
+
 #[tauri::command]
 fn replay_demo(profile: Profile, kind: replay::DemoKind) -> Result<replay::ReplayResult, String> {
     replay::replay_demo(profile, kind)
@@ -1222,13 +1352,15 @@ fn demo_start(
         display: None,
         obs: None,
         streamlabs: None,
+        twitch: None,
     };
     run_service(&app, &request, None, ServiceEvents::Demo).inspect_err(|_| {
         let _ = state.sessions.release(&path_hex);
     })
 }
 
-// Ends a demo: its run stops, which puts the module back in hardware mode, and the module's session starts again.
+// Ends a demo: its run stops (SIGINT, so a software-mode run blanks its screens and keeps software mode, an automatic
+// stop), and the module's session starts again.
 #[tauri::command(async)]
 fn demo_end(state: State<'_, AppState>, path_hex: String) -> Result<(), String> {
     let service_id = service::service_id(&path_hex)?;
@@ -1439,19 +1571,31 @@ fn run_service(
     // flat keypad profile is written as one page so its keys can be drawn;
     // the session keeps its own profile.
     let display = display::spawn_display(sessions.is_some(), request);
-    let request = &match display.profile {
+    let mut request = match display.profile {
         Some(profile) => service::StartRequest {
             profile,
             ..request.clone()
         },
         None => request.clone(),
     };
+    // The Twitch sign-in, only for a session-managed process of a profile
+    // that sends Twitch messages, from the current tokens at every spawn.
+    request.twitch = (sessions.is_some() && twitch::uses_twitch(&request.profile))
+        .then(|| app.state::<AppState>().twitch.for_new_session())
+        .flatten();
+    let request = &request;
     // One forwarder per spawn: nothing of this process reaches the driver
     // after its exit (see `SpawnForwarder`).
     let forwarder = sessions.map(session::SpawnForwarder::new);
     let emit: service::Emit = Arc::new(move |message| {
         if let Some(forwarder) = &forwarder {
             forwarder.forward(&message);
+        }
+        // A 401 in a service: the app, the only refresher, renews the token.
+        if let service::ServiceMessage::Record(payload) = &message
+            && twitch::is_token_rejected(&payload.record)
+        {
+            handle.state::<AppState>().twitch.on_rejected();
         }
         let emitted = match message {
             service::ServiceMessage::Record(payload) => handle.emit(events.record(), payload),
@@ -1500,6 +1644,27 @@ impl AppRunner {
     }
 }
 
+/// How long the session driver waits for a module re-enumeration request to return.
+const REENUMERATE_WAIT: Duration = Duration::from_secs(2);
+
+/// Re-enumerates the USB device behind the HID path `path_hex` on a worker thread, waiting at most
+/// [`REENUMERATE_WAIT`], so an IOKit call that blocks can never hold up the session driver for long.
+fn reenumerate_module(path_hex: &str) -> Result<(), String> {
+    let path = cooltek_sdk_cli::device::parse_path(path_hex)?;
+    let path =
+        std::ffi::CString::new(path.0).map_err(|_| "the HID path holds a NUL byte".to_string())?;
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("reenumerate".into())
+        .spawn(move || {
+            let _ = sender.send(cooltek_sdk_masterhub::reenumerate::reenumerate(&path));
+        })
+        .map_err(|error| format!("could not start the re-enumeration: {error}"))?;
+    receiver
+        .recv_timeout(REENUMERATE_WAIT)
+        .unwrap_or_else(|_| Err("the re-enumeration did not return in time".into()))
+}
+
 impl session::Runner for AppRunner {
     fn check(&mut self, request: &service::StartRequest) -> Result<(), String> {
         let id = service::service_id(&request.path_hex)?;
@@ -1525,20 +1690,27 @@ impl session::Runner for AppRunner {
         started
     }
 
-    fn stop(&mut self, service_id: &str) {
+    fn stop(&mut self, service_id: &str, kind: service::StopKind) {
         let state = self.app.state::<AppState>();
         self.carry.snapshot(&state.services, service_id);
-        if let Err(error) = state.services.stop(service_id, service::STOP_GRACE) {
+        if let Err(error) = state
+            .services
+            .stop_as(service_id, service::STOP_GRACE, kind)
+        {
             eprintln!("could not stop {service_id}: {error}");
         }
     }
 
-    fn stop_many(&mut self, service_ids: &[String]) {
+    fn stop_many(&mut self, stops: &[(String, service::StopKind)]) {
         let state = self.app.state::<AppState>();
-        for id in service_ids {
+        for (id, _) in stops {
             self.carry.snapshot(&state.services, id);
         }
-        state.services.stop_many(service_ids, service::STOP_GRACE);
+        state.services.stop_many(stops, service::STOP_GRACE);
+    }
+
+    fn reenumerate(&mut self, path_hex: &str) -> Result<(), String> {
+        reenumerate_module(path_hex)
     }
 
     fn can_switch_mode(&self) -> bool {
@@ -1617,6 +1789,10 @@ impl session::Runner for AppRunner {
 
     fn streamlabs_launch(&mut self) -> Option<streamlabs::StreamlabsLaunch> {
         self.app.state::<AppState>().streamlabs.for_new_session()
+    }
+
+    fn twitch_launch(&mut self) -> Option<twitch::TwitchLaunch> {
+        self.app.state::<AppState>().twitch.for_new_session()
     }
 
     fn execution_guard(&mut self) -> import_flags::ExecutionGuard {
@@ -1870,7 +2046,12 @@ fn stop_service(state: State<'_, AppState>, service_id: String) -> Result<(), St
     if state.sessions.stop(&service_id, false)? {
         return Ok(());
     }
-    state.services.stop(&service_id, service::STOP_GRACE)
+    // The user's Stop of a run no session manages: the built-in animation returns.
+    state.services.stop_as(
+        &service_id,
+        service::STOP_GRACE,
+        service::StopKind::HandBack,
+    )
 }
 
 // Restarts a session waiting in `needs_confirmation` with its stored
@@ -2106,6 +2287,7 @@ fn streamlabs_status(
     state.streamlabs.probe()
 }
 
+
 // The Streamlabs listings for the editor name fields, like the OBS ones: one
 // short loopback connection per reply with the saved endpoint and the held
 // token, which never reaches the webview. Refused without connecting while
@@ -2122,6 +2304,73 @@ fn streamlabs_scene_sources(
     scene: String,
 ) -> Result<Vec<String>, String> {
     state.streamlabs.scene_sources(&scene)
+}
+
+// The Twitch setting (`twitch.rs`), like the Streamlabs one: off by default.
+// The client id is the user's own application's (bring-your-own-app, no secret
+// anywhere); sign-in uses the device code grant and the tokens go to the
+// Keychain and are never returned — replies say only whether they are set.
+#[tauri::command]
+fn twitch_settings(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.get()
+}
+
+#[tauri::command]
+fn set_twitch_settings(
+    state: State<'_, AppState>,
+    settings: twitch::TwitchSettings,
+) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.set(settings)
+}
+
+// `null` forgets the tokens; a two-line access-then-refresh value is the only
+// accepted shape (the sign-in flow stores it; the webview never sends tokens).
+#[tauri::command]
+fn set_twitch_tokens(
+    state: State<'_, AppState>,
+    tokens: Option<String>,
+) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.set_tokens(tokens)
+}
+
+// "Test connection": validates the tokens (refreshing once on a 401) and
+// reads the signed-in user. Never carries a token.
+#[tauri::command(async)]
+fn twitch_status(state: State<'_, AppState>) -> Result<twitch::TwitchConnection, String> {
+    state.twitch.probe()
+}
+
+// Device-code sign-in: start opens Twitch's activation page in the browser and
+// returns the verification URL and user code (the
+// device code stays in the backend); poll answers once per call, and on `done`
+// stores the new tokens in the Keychain.
+#[tauri::command(async)]
+fn twitch_sign_in_start(state: State<'_, AppState>) -> Result<twitch::TwitchSignInView, String> {
+    let sign_in = state.twitch.sign_in_start()?;
+    twitch::open_activation_page(&sign_in.verification_uri);
+    Ok(sign_in)
+}
+
+#[tauri::command(async)]
+fn twitch_sign_in_poll(state: State<'_, AppState>) -> Result<twitch::TwitchSignInPollView, String> {
+    state.twitch.sign_in_poll()
+}
+
+#[tauri::command]
+fn twitch_cancel_sign_in(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.sign_in_cancel();
+    state.twitch.get()
+}
+
+#[tauri::command]
+fn twitch_sign_out(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsView, String> {
+    state.twitch.sign_out()
+}
+
+// The category (game) names matching `query`, for the editor's category field.
+#[tauri::command(async)]
+fn twitch_categories(state: State<'_, AppState>, query: String) -> Result<Vec<String>, String> {
+    state.twitch.categories(&query)
 }
 
 // The last app other than OpenStreamHub that was frontmost.
@@ -2333,6 +2582,27 @@ pub fn run() {
             app.manage(AppState::open(app_data));
             menubar::init(app.handle());
             let state = app.state::<AppState>();
+            // A renewed Twitch token reaches the running services of that user in place.
+            let pusher = app.handle().clone();
+            state.twitch.set_pusher(Box::new(move |user_id, client_id, token| {
+                pusher
+                    .state::<AppState>()
+                    .services
+                    .push_twitch_token(user_id, client_id, token);
+            }));
+            let obs_off = app.handle().clone();
+            state.obs.set_disabler(Box::new(move || {
+                obs_off.state::<AppState>().services.disable_obs();
+            }));
+            let streamlabs_off = app.handle().clone();
+            state.streamlabs.set_disabler(Box::new(move || {
+                streamlabs_off.state::<AppState>().services.disable_streamlabs();
+            }));
+            let disabler = app.handle().clone();
+            state.twitch.set_disabler(Box::new(move || {
+                disabler.state::<AppState>().services.disable_twitch();
+            }));
+            state.twitch.start_maintainer();
             // Plugin processes, started for the module runs that execute a profile using them.
             #[cfg(unix)]
             if let Some(plugins_dir) = plugins_dir {
@@ -2373,7 +2643,8 @@ pub fn run() {
             }
             // Sleep/wake events. A suspend waits (bounded by SUSPEND_WAIT)
             // for the driver to stop every service in parallel, so each can
-            // restore hardware mode first.
+            // finish its cleanup first (a software-mode run blanks its
+            // screens and keeps software mode, `--blank-on-stop`).
             let power_events = sessions.clone();
             let sink: power::Sink = Arc::new(move |event| {
                 let (done, finished) = mpsc::channel();
@@ -2442,6 +2713,9 @@ pub fn run() {
             mark_all_profiles_for_review,
             validate_profile,
             export_profile,
+            export_mhz,
+            export_quick_map,
+            reveal_quick_map,
             replay_demo,
             preview_binding,
             preview_keypad,
@@ -2488,6 +2762,15 @@ pub fn run() {
             streamlabs_status,
             streamlabs_catalog,
             streamlabs_scene_sources,
+            twitch_settings,
+            set_twitch_settings,
+            set_twitch_tokens,
+            twitch_status,
+            twitch_sign_in_start,
+            twitch_sign_in_poll,
+            twitch_categories,
+            twitch_cancel_sign_in,
+            twitch_sign_out,
             switch_session_profile,
             session_profile,
             apply_saved_profile,
@@ -2527,7 +2810,9 @@ pub fn run() {
             // Both refuse later starts, so a session still busy past the
             // wait cannot spawn an orphan after stop_all.
             state.sessions.shutdown(Duration::from_millis(500));
-            // Bounded: SIGINT, up to STOP_GRACE, then SIGKILL; never joins.
+            // Bounded: closes each child's stdin (so the modules return to
+            // hardware mode, unlike a SIGINT stop, which blanks them), up to
+            // STOP_GRACE, then SIGKILL; never joins.
             state.services.stop_all(service::STOP_GRACE);
             #[cfg(unix)]
             if let Some(host) = app.try_state::<plugin_host::PluginHost>() {
@@ -2589,6 +2874,7 @@ mod tests {
             last_profiles: startup::LastProfiles::open(Err("no app data".into())),
             obs: obs::ObsState::open(Err("no app data".into())),
             streamlabs: streamlabs::StreamlabsState::open(Err("no app data".into())),
+            twitch: twitch::TwitchState::open(Err("no app data".into())),
             imports: import_flags::ImportFlags::open(Err("no app data".into())),
             artwork: tauri::async_runtime::Mutex::new(()),
         }
@@ -3295,6 +3581,174 @@ mod tests {
                 .unwrap()
                 .flagged_hashes
                 .contains_key(&import_flags::content_hash(&stripped))
+        );
+    }
+
+    /// A schema-5 profile whose every action has an official counterpart.
+    fn mappable_profile() -> Profile {
+        use cooltek_sdk_service::{
+            Action, Binding, KeypadBinding, KeypadLayout, KeypadPage, KeypadTile, Modifier,
+        };
+        let mut slots: Vec<Option<KeypadTile>> = vec![None; KeypadLayout::KEY_COUNT];
+        slots[0] = Some(KeypadTile::Action {
+            label: "Copy".into(),
+            bindings: vec![KeypadBinding {
+                gesture: Gesture::Pressed,
+                serial_number: None,
+                action: Action::Shortcut {
+                    key: "c".into(),
+                    modifiers: vec![Modifier::Control],
+                },
+            }],
+            faces: Vec::new(),
+        });
+        Profile {
+            schema_version: Profile::CURRENT_SCHEMA,
+            name: "Desk".into(),
+            bindings: vec![
+                Binding {
+                    module: ServiceModule::M003K,
+                    control: 0,
+                    gesture: Gesture::Clockwise,
+                    serial_number: None,
+                    action: Action::Volume { delta: 5 },
+                },
+                Binding {
+                    module: ServiceModule::M003K,
+                    control: 0,
+                    gesture: Gesture::CounterClockwise,
+                    serial_number: None,
+                    action: Action::Volume { delta: -5 },
+                },
+            ],
+            keypad: Some(KeypadLayout {
+                pages: vec![KeypadPage {
+                    id: KeypadLayout::ROOT_PAGE_ID.into(),
+                    name: "Root".into(),
+                    slots,
+                    artwork: Default::default(),
+                }],
+            }),
+            dial_functions: None,
+            dial_display: None,
+            screen_brightness: None,
+            variables: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_mhz_export_writes_an_archive_that_imports_back_as_the_same_profile() {
+        let (directory, state, _imported) = imported_state();
+        let profile = mappable_profile();
+        let result = state
+            .export_mhz(
+                ExportRequest {
+                    profile: profile.clone(),
+                    source_profile_id: Some("saved-1".into()),
+                },
+                Some("M4315-123456".into()),
+            )
+            .unwrap();
+        assert!(result.path.ends_with(".mhz"), "{}", result.path);
+        assert!(result.path.contains("/exports/desk-"), "{}", result.path);
+        let bytes = std::fs::read(&result.path).unwrap();
+        assert_eq!(bytes.len() as u64, result.bytes);
+        // The written file is one archive the importer reads, and it maps
+        // back to exactly the exported profile.
+        let contents = mhz::archive::read(&bytes).unwrap();
+        assert_eq!(contents.profiles.len(), 1);
+        // The entry name carries the passed serial, reduced to its letters
+        // and digits as the official format requires (the hyphen goes).
+        assert_eq!(contents.profiles[0].entry_serial, "M4315123456");
+        let converted = mhz::convert(&bytes).unwrap();
+        assert_eq!(converted.len(), 1);
+        assert_eq!(converted[0].profile, profile);
+        let _ = directory;
+    }
+
+    #[test]
+    fn an_mhz_export_without_a_base_serial_uses_the_fallback_serial() {
+        let (_directory, state, _imported) = imported_state();
+        let profile = mappable_profile();
+        let result = state
+            .export_mhz(
+                ExportRequest {
+                    profile,
+                    source_profile_id: None,
+                },
+                None,
+            )
+            .unwrap();
+        let bytes = std::fs::read(&result.path).unwrap();
+        let contents = mhz::archive::read(&bytes).unwrap();
+        assert_eq!(
+            contents.profiles[0].entry_serial,
+            mhz::export::FALLBACK_BASE_SERIAL
+        );
+    }
+
+    #[test]
+    fn an_mhz_export_refuses_a_profile_with_an_unmappable_action() {
+        let (directory, state, _imported) = imported_state();
+        let mut profile = mappable_profile();
+        let tile = profile.keypad.as_mut().unwrap().pages[0].slots[0]
+            .as_mut()
+            .unwrap();
+        let cooltek_sdk_service::KeypadTile::Action { bindings, .. } = tile else {
+            unreachable!("the fixture binds a key")
+        };
+        bindings[0].action = cooltek_sdk_service::Action::Timer {
+            seconds: 5,
+            label: None,
+            sound: None,
+        };
+        let error = state
+            .export_mhz(
+                ExportRequest {
+                    profile,
+                    source_profile_id: None,
+                },
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("cannot be exported as an official .mhz file"),
+            "{error}"
+        );
+        assert!(error.contains("timer"), "{error}");
+        assert!(error.contains("key 1"), "{error}");
+        assert!(!directory.path().join("app/exports").exists());
+    }
+
+    #[test]
+    fn an_mhz_export_of_a_flagged_source_flags_the_exported_content_like_the_json_export() {
+        let (_directory, state, imported) = imported_state();
+        let profile = mappable_profile();
+        assert!(
+            !state
+                .imports
+                .load()
+                .unwrap()
+                .flagged_hashes
+                .contains_key(&import_flags::content_hash(&profile))
+        );
+        let result = state
+            .export_mhz(
+                ExportRequest {
+                    profile: profile.clone(),
+                    source_profile_id: Some(imported.id.clone()),
+                },
+                None,
+            )
+            .unwrap();
+        assert!(result.path.ends_with(".mhz"));
+        assert!(
+            state
+                .imports
+                .load()
+                .unwrap()
+                .flagged_hashes
+                .contains_key(&import_flags::content_hash(&profile))
         );
     }
 

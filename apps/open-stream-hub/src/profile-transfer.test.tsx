@@ -45,6 +45,7 @@ function backend(initial: Record<string, StoredProfile>, options: { rejectValida
       }
       case 'delete_profile': files.delete(args!.id as string); return null as T;
       case 'export_profile': return { path: options.exportPath ?? '/s/exports/x-20261005-120000.json', bytes: 1234 } as T;
+      case 'export_mhz': return { path: options.exportPath ?? '/s/exports/x-20261005-120000.mhz', bytes: 4321 } as T;
       default: throw new Error(`unexpected ${command}`);
     }
   };
@@ -128,6 +129,22 @@ describe('import', () => {
     expect(session.getState().notice).toBe('Imported Answers. It answers AI agent permission prompts, so it runs as a dry run until you review it and allow it to execute actions in the profile manager.');
   });
 
+  it('says a profile that posts a Twitch chat message needs the review, with a button that leads to it', async () => {
+    const { session } = await open([stored('a', 'Alpha')]);
+    let opened = 0;
+    session.openImportReview = () => { opened += 1; };
+    const chat = upgradeKeypadProfile({ schema_version: 1, name: 'Chat', bindings: [
+      { module: 'm003k', control: 0, gesture: 'pressed', action: { type: 'twitch_chat_message', message: 'Hello' } },
+    ] });
+    await importFile(session, file(JSON.stringify(chat)));
+    await flush();
+    expect(session.getState().notice).toBe('Imported Chat. It posts a Twitch chat message, so it runs as a dry run until you review it and allow it to execute actions in the profile manager.');
+    expect(session.getState().noticeAction?.label).toBe('Review and allow');
+    session.getState().noticeAction!.run();
+    await flush();
+    expect(opened).toBe(1);
+  });
+
   it('suffixes a conflicting name instead of overwriting', async () => {
     const { session, calls } = await open([stored('a', 'Alpha'), stored('b', 'Alpha (imported)')]);
     await importFile(session, file(JSON.stringify({ schema_version: 1, name: 'Alpha', bindings: [] })));
@@ -200,6 +217,32 @@ describe('export', () => {
     await session.bootstrap();
     await session.exportProfile();
     expect(session.getState().error).toBe('Could not export profile: invalid profile');
+    expect(session.getState().exportResult).toBeNull();
+  });
+
+  it('exports the draft as an official .mhz beside the JSON export', async () => {
+    const { session, calls } = await open([stored('a', 'Alpha')]);
+    session.update(item => ({ ...item, name: 'Edited' }));
+    await session.exportMhz();
+    expect(names(calls, 'export_mhz')).toEqual(['Edited']);
+    const call = calls.find(item => item.command === 'export_mhz')!;
+    expect(call.args).toEqual({ request: { profile: expect.objectContaining({ name: 'Edited' }), sourceProfileId: 'a' } });
+    expect(session.getState().exportResult).toEqual({ path: '/s/exports/x-20261005-120000.mhz', bytes: 4321 });
+    expect(session.getState().busy).toBeNull();
+    const html = renderToStaticMarkup(<ProfileTransfer session={session} state={session.getState()} disabled={false} mac />);
+    expect(html).toContain('/s/exports/x-20261005-120000.mhz');
+    expect(html).toContain('Export .mhz');
+  });
+
+  it('reports a refused .mhz export inline', async () => {
+    const test = await open([stored('a', 'Alpha')]);
+    const session = new ProfileSession(async (command, args) => {
+      if (command === 'export_mhz') throw 'This profile cannot be exported as an official .mhz file:\n- Keypad · page "root" · key 1: `timer` has no official .mhz equivalent';
+      return test.invoke(command, args);
+    }, browserProfile, true);
+    await session.bootstrap();
+    await session.exportMhz();
+    expect(session.getState().error).toBe('Could not export .mhz: This profile cannot be exported as an official .mhz file:\n- Keypad · page "root" · key 1: `timer` has no official .mhz equivalent');
     expect(session.getState().exportResult).toBeNull();
   });
 

@@ -46,12 +46,13 @@ on run argv
 			end tell
 		end tell
 		-- One line per item: index, shortcut key, shortcut modifiers, name (tab separated).
-		set rows to {"menu" & tab & found}
+		set outLines to {"menu" & tab & found}
 		repeat with n from 1 to count of labels
-			set rows to rows & {(n as text) & tab & my plain(item n of chars) & tab & my plain(item n of mods) & tab & my plain(item n of labels)}
+			set itemLine to (n as text) & tab & my plain(item n of chars) & tab & my plain(item n of mods) & tab & my plain(item n of labels)
+			set end of outLines to itemLine
 		end repeat
 		set text item delimiters to linefeed
-		set joined to rows as text
+		set joined to outLines as text
 		set text item delimiters to ""
 		return joined
 	else if verb is "zoom-click" then

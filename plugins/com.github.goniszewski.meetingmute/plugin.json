@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "id": "com.github.goniszewski.meetingmute",
+  "name": "Meeting Mute",
+  "version": "1.0.0",
+  "command": ["/usr/bin/python3", "plugin.py"],
+  "actions": [
+    {
+      "id": "mic",
+      "label": "Microphone: mute, unmute or push to talk",
+      "events": true,
+      "image": true,
+      "params": [
+        {
+          "id": "app",
+          "label": "Meeting app",
+          "type": "choice",
+          "default": "auto",
+          "choices": [
+            { "id": "auto", "label": "Zoom when in a meeting, else the Mac's microphone" },
+            { "id": "zoom", "label": "Zoom" },
+            { "id": "system", "label": "The Mac's microphone (any app)" },
+            { "id": "teams", "label": "Microsoft Teams (toggle only)" }
+          ]
+        },
+        {
+          "id": "mode",
+          "label": "On press",
+          "type": "choice",
+          "default": "toggle",
+          "choices": [
+            { "id": "toggle", "label": "Mute or unmute" },
+            { "id": "push_to_talk", "label": "Talk while held" },
+            { "id": "mute", "label": "Mute" },
+            { "id": "unmute", "label": "Unmute" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "camera",
+      "label": "Camera: on or off",
+      "image": true,
+      "params": [
+        {
+          "id": "app",
+          "label": "Meeting app",
+          "type": "choice",
+          "default": "zoom",
+          "choices": [
+            { "id": "zoom", "label": "Zoom" },
+            { "id": "teams", "label": "Microsoft Teams (toggle only)" }
+          ]
+        }
+      ]
+    }
+  ],
+  "conditions": [
+    {
+      "id": "muted",
+      "label": "Microphone is muted",
+      "params": [
+        {
+          "id": "app",
+          "label": "Meeting app",
+          "type": "choice",
+          "default": "auto",
+          "choices": [
+            { "id": "auto", "label": "Zoom when in a meeting, else the Mac's microphone" },
+            { "id": "zoom", "label": "Zoom" },
+            { "id": "system", "label": "The Mac's microphone (any app)" }
+          ]
+        }
+      ]
+    },
+    { "id": "in_meeting", "label": "In a Zoom meeting", "params": [] }
+  ],
+  "permissions": { "network": [], "programs": true }
+}

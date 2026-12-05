@@ -145,6 +145,8 @@ jobs:
         run: /usr/bin/python3 -B -m unittest discover -s plugins/com.github.goniszewski.claudecode/tests
       - name: Home Assistant plugin tests
         run: /usr/bin/python3 -B -m unittest discover -s plugins/com.github.goniszewski.homeassistant/tests
+      - name: Meeting Mute plugin tests
+        run: /usr/bin/python3 -B -m unittest discover -s plugins/com.github.goniszewski.meetingmute/tests
 
       # --- macOS-only unit tests in the service crate (they call osascript) ---
       - name: cargo test (service macos module)

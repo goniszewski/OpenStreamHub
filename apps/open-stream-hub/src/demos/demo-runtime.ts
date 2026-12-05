@@ -33,6 +33,7 @@ export class DemoRuntime {
   private chain: Promise<unknown> = Promise.resolve();
   private onKey: (key: number) => void = () => {};
   private onTurn: (control: number, turn: Turn) => void = () => {};
+  private onPosition: (control: number, percent: number) => void = () => {};
   private onEnd: (end: DemoEnd) => void = () => {};
   // Starts and their clean-ups run one after the other, so a start made right after a cancelled one (a page that
   // mounts twice) finds the module handed back first.
@@ -64,8 +65,9 @@ export class DemoRuntime {
 
   // Starts a demo on the module at `pathHex`. Resolves once the module is ready to draw on, or rejects (and leaves
   // everything as it was: the session has its module back).
-  // A module the demo only reads (knobs, rollers) is started with `drawn: false`: it has no software mode.
-  async start(pathHex: string, onKey: (key: number) => void, onEnd: (end: DemoEnd) => void, onTurn?: (control: number, turn: Turn) => void, drawn = true): Promise<void> {
+  // A module the demo only reads (knobs, rollers, faders) is started with `drawn: false`: it has no software mode.
+  // `onPosition` hears a fader's position, 0 (bottom) to 100 (top).
+  async start(pathHex: string, onKey: (key: number) => void, onEnd: (end: DemoEnd) => void, onTurn?: (control: number, turn: Turn) => void, drawn = true, onPosition?: (control: number, percent: number) => void): Promise<void> {
     const request = { cancelled: false };
     this.pending = request;
     const previous = this.lifecycle;
@@ -74,17 +76,18 @@ export class DemoRuntime {
     await previous.catch(() => {});
     try {
       if (request.cancelled) throw new Error('The demo was cancelled.');
-      await this.begin(pathHex, onKey, onEnd, onTurn, drawn);
+      await this.begin(pathHex, onKey, onEnd, onTurn, drawn, onPosition);
     } finally { if (this.pending === request) this.pending = null; release(); }
   }
 
-  private async begin(pathHex: string, onKey: (key: number) => void, onEnd: (end: DemoEnd) => void, onTurn: ((control: number, turn: Turn) => void) | undefined, drawn: boolean): Promise<void> {
+  private async begin(pathHex: string, onKey: (key: number) => void, onEnd: (end: DemoEnd) => void, onTurn: ((control: number, turn: Turn) => void) | undefined, drawn: boolean, onPosition?: (control: number, percent: number) => void): Promise<void> {
     if (this.phase !== 'idle') throw new Error('A demo is already running.');
     this.phase = 'starting';
     this.pathHex = pathHex;
     this.serviceId = serviceIdFor(pathHex);
     this.onKey = onKey;
     this.onTurn = onTurn ?? (() => {});
+    this.onPosition = onPosition ?? (() => {});
     this.onEnd = onEnd;
     this.drawn.clear();
     const timers = { set: this.options.setTimeout ?? ((callback, ms) => setTimeout(callback, ms)), clear: this.options.clearTimeout ?? (handle => clearTimeout(handle as ReturnType<typeof setTimeout>)) };
@@ -164,13 +167,16 @@ export class DemoRuntime {
   }
 
   private onRecord(payload: unknown, ready: () => void) {
-    const { service_id: id, record } = (payload ?? {}) as { service_id?: unknown; record?: { type?: unknown; event?: { control?: unknown; gesture?: unknown } } };
+    const { service_id: id, record } = (payload ?? {}) as { service_id?: unknown; record?: { type?: unknown; event?: { control?: unknown; gesture?: unknown; value?: unknown } } };
     if (id !== this.serviceId || !record) return;
     if (record.type === 'service_start') { ready(); return; }
     if (record.type !== 'event' || !record.event || !Number.isInteger(record.event.control) || this.phase !== 'running') return;
-    const { control, gesture } = record.event as { control: number; gesture?: unknown };
+    const { control, gesture, value } = record.event as { control: number; gesture?: unknown; value?: { type?: unknown; raw?: unknown; maximum?: unknown } };
     if (gesture === 'pressed') this.onKey(control);
     else if (typeof gesture === 'string' && turns.includes(gesture)) this.onTurn(control, gesture as Turn);
+    else if (gesture === 'position_changed' && value?.type === 'position' && typeof value.raw === 'number' && typeof value.maximum === 'number' && value.maximum > 0) {
+      this.onPosition(control, Math.min(100, Math.max(0, Math.round(value.raw * 100 / value.maximum))));
+    }
   }
 
   private onStatus(payload: unknown, failed: (error: Error) => void) {

@@ -21,6 +21,8 @@ const palette: Record<Tone, { fill: string; ink: string; edge: string }> = {
   label: { fill: '#000000', ink: '#c8c8d4', edge: '#000000' },
   // The one key that does something while a message shows.
   action: { fill: '#1d6b3c', ink: '#ffffff', edge: '#5fe39a' },
+  // A guess that was wrong: shown, not a verdict mark, so what was under it stays readable.
+  wrong: { fill: '#3a1414', ink: '#ffb0b0', edge: '#b03a3a' },
 };
 
 // A bold size for a number: `large`, or smaller when its digits (each about 0.6 of the size wide) would not fit.

@@ -678,6 +678,16 @@ class AgentPluginTests(unittest.TestCase):
         self.assertEqual(shown.id, "a")
         self.assertEqual(plugin.face_of("session", shown, 0)[1], "repo")
 
+    def test_another_agents_screen_is_not_read_for_claudes_prompt(self):
+        self.terminals.looked = look(True, None)  # no Claude Code prompt on screen: Codex words its own
+        self.plugin.handle({"type": "appear", "key": "k1", "action": "session", "params": {},
+                            "control": {"module": "m4315", "index": 3}})
+        for _ in range(3):
+            self.plugin.poll_once()
+            self.clock.now += 1
+        self.assertNotIn(("look", "codex-c"), self.terminals.calls)
+        self.assertEqual(self.plugin.sessions()[0].state, "waiting")
+
     def test_another_agents_prompt_is_never_answered_from_a_key(self):
         self.terminals.looked = look(True, "yes", True)
         self.plugin.handle({"type": "appear", "key": "k1", "action": "session", "params": {"answer": True},

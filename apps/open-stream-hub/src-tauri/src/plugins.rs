@@ -1324,7 +1324,8 @@ mod tests {
                 "com.github.goniszewski.claudecode",
                 "com.github.goniszewski.homeassistant",
                 "com.github.goniszewski.meetingmute",
-                "com.github.goniszewski.nowplaying"
+                "com.github.goniszewski.nowplaying",
+                "com.github.goniszewski.shortcuts"
             ]
         );
     }

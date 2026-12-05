@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "com.github.goniszewski.claudecode",
   "name": "Claude Code",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "command": ["/usr/bin/python3", "plugin.py"],
   "actions": [
     {
@@ -12,7 +12,11 @@
       "image": true,
       "params": [
         { "id": "project", "label": "Project (folder name, empty for any)", "type": "text" },
-        { "id": "answer", "label": "Answer permission prompts", "type": "bool", "default": false }
+        { "id": "answer", "label": "Answer permission prompts (Claude Code only)", "type": "bool", "default": false },
+        { "id": "agent", "label": "Agent", "type": "choice", "default": "any", "choices": [
+          { "id": "any", "label": "Any" }, { "id": "claude", "label": "Claude Code" },
+          { "id": "codex", "label": "OpenAI Codex CLI" }, { "id": "copilot", "label": "GitHub Copilot CLI" }
+        ] }
       ]
     },
     {
@@ -21,14 +25,18 @@
       "events": true,
       "image": true,
       "params": [
-        { "id": "project", "label": "Project (folder name, empty for any)", "type": "text" }
+        { "id": "project", "label": "Project (folder name, empty for any)", "type": "text" },
+        { "id": "agent", "label": "Agent", "type": "choice", "default": "any", "choices": [
+          { "id": "any", "label": "Any" }, { "id": "claude", "label": "Claude Code" },
+          { "id": "codex", "label": "OpenAI Codex CLI" }, { "id": "copilot", "label": "GitHub Copilot CLI" }
+        ] }
       ]
     }
   ],
   "conditions": [
     {
       "id": "state",
-      "label": "A Claude Code session is…",
+      "label": "A coding agent session is…",
       "params": [
         {
           "id": "state",
@@ -42,7 +50,11 @@
             { "id": "idle", "label": "Idle" }
           ]
         },
-        { "id": "project", "label": "Project (folder name, empty for any)", "type": "text" }
+        { "id": "project", "label": "Project (folder name, empty for any)", "type": "text" },
+        { "id": "agent", "label": "Agent", "type": "choice", "default": "any", "choices": [
+          { "id": "any", "label": "Any" }, { "id": "claude", "label": "Claude Code" },
+          { "id": "codex", "label": "OpenAI Codex CLI" }, { "id": "copilot", "label": "GitHub Copilot CLI" }
+        ] }
       ]
     }
   ],

@@ -11,6 +11,10 @@ Claude Code runs this script; the plugin never does. Two ways:
 
 It never blocks or changes what Claude Code does: it prints nothing as a hook, decides nothing, and always exits 0.
 `install_hooks.py` adds it to ~/.claude/settings.json.
+
+Other coding agents with Claude Code-like hooks run it as `hook.py --agent codex` (OpenAI Codex CLI, whose hooks
+send the same events and fields) or `hook.py --agent copilot --event <name>` (GitHub Copilot CLI, whose events are
+camelCase and whose input may not name the event). Their sessions are kept beside Claude Code's, marked with the agent.
 """
 
 import fcntl
@@ -28,6 +32,27 @@ SHELLS = {"sh", "bash", "zsh", "dash", "fish", "env"}
 MAX_TEXT = 200
 ANCESTORS = 12
 QUESTIONS = ("AskUserQuestion", "ExitPlanMode")  # tools that ask you something rather than for a permission
+AGENTS = ("claude", "codex", "copilot")
+# GitHub Copilot CLI's events, as the Claude Code events that mean the same.
+COPILOT_EVENTS = {
+    "sessionStart": "SessionStart", "sessionEnd": "SessionEnd", "userPromptSubmitted": "UserPromptSubmit",
+    "preToolUse": "PreToolUse", "postToolUse": "PostToolUse", "postToolUseFailure": "PostToolUse",
+    "permissionRequest": "PermissionRequest", "agentStop": "Stop",
+}
+
+
+def normalized(event, agent="claude", name=None):
+    """The hook's input as Claude Code would send it: Copilot CLI's camelCase fields and events become Claude Code's,
+    and the event named on the command line (`--event`) is used when the input names none."""
+    if agent != "copilot":
+        return event
+    event = dict(event)
+    for camel, snake in (("sessionId", "session_id"), ("toolName", "tool_name"), ("hookEventName", "hook_event_name")):
+        if camel in event and snake not in event:
+            event[snake] = event[camel]
+    given = event.get("hook_event_name") or name
+    event["hook_event_name"] = COPILOT_EVENTS.get(given, given)
+    return event
 
 
 def data_folder():
@@ -169,13 +194,16 @@ def next_state(event, record):
     return None
 
 
-def handle(event, environ=None, now=None, find_claude=claude_process):
+def handle(event, environ=None, now=None, find_claude=claude_process, agent="claude"):
     """Updates the session's record for one hook event. Returns the record written, or None."""
     environ = os.environ if environ is None else environ
+    agent = agent if agent in AGENTS else "claude"
     at = now if now is not None else time.time_ns()
     session = event.get("session_id")
     if not isinstance(session, str) or not SESSION_ID.match(session):
         return None
+    if agent != "claude":
+        session = "%s-%s" % (agent, session)[:128]  # never the same file as another agent's session
     folder = sessions_folder()
     path = os.path.join(folder, session + ".json")
     # The lock file is never removed: a hook waiting on a removed one would hold a lock no other hook sees.
@@ -200,8 +228,9 @@ def handle(event, environ=None, now=None, find_claude=claude_process):
             return None
         if change is None:
             change = ("idle", "")
-        project_dir = environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ""
+        project_dir = (environ.get("CLAUDE_PROJECT_DIR") if agent == "claude" else "") or event.get("cwd") or ""
         record.update({
+            "agent": agent,
             "session": session,
             "state": change[0],
             "detail": change[1],
@@ -257,8 +286,16 @@ def main(argv):
         except Exception as error:  # the status line must still show something
             print("OpenStreamHub status line: %s" % short(error))
         return 0
+    agent, name = "claude", None
+    rest = argv[1:]
+    while len(rest) >= 2 and rest[0] in ("--agent", "--event"):
+        if rest[0] == "--agent":
+            agent = rest[1]
+        else:
+            name = rest[1]
+        rest = rest[2:]
     try:
-        handle(event, now=at)
+        handle(normalized(event, agent, name), now=at, agent=agent)
     except Exception as error:  # never get in Claude Code's way
         print("OpenStreamHub hook: %s" % short(error), file=sys.stderr)
     return 0

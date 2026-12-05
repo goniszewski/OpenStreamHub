@@ -4,6 +4,7 @@ Terminals are faked, so no test brings a window to the front or types a key. One
 """
 
 import base64
+import io
 import json
 import os
 import subprocess
@@ -185,6 +186,46 @@ class HookTests(DataFolder):
         done = subprocess.run([sys.executable, "-B", hook.__file__], input="not json", capture_output=True,
                               text=True, env=dict(os.environ, OSH_CLAUDE_DATA=self.folder.name))
         self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
+class AgentHookTests(DataFolder):
+    def agent_event(self, agent, event, at, name=None):
+        return hook.handle(hook.normalized(event, agent, name), environ={"CLAUDE_PROJECT_DIR": "/elsewhere"}, now=at,
+                           find_claude=lambda: (77, [], [77]), agent=agent)
+
+    def read(self, name):
+        with open(os.path.join(self.sessions, name)) as file:
+            return json.load(file)
+
+    def test_codex_sends_claude_codes_events_and_is_kept_apart_by_agent(self):
+        base = {"session_id": "abc", "cwd": "/work/api"}
+        self.agent_event("codex", dict(base, hook_event_name="SessionStart"), 1)
+        self.agent_event("codex", dict(base, hook_event_name="PermissionRequest", tool_name="shell"), 2)
+        record = self.read("codex-abc.json")
+        self.assertEqual((record["agent"], record["state"], record["detail"]), ("codex", "waiting", "shell"))
+        self.assertEqual(record["project"], "api", "the project is the cwd, not Claude Code's project folder")
+        self.assertFalse(os.path.exists(os.path.join(self.sessions, "abc.json")))
+        self.agent_event("codex", dict(base, hook_event_name="Stop", stop_hook_active=False), 3)
+        self.assertEqual(self.read("codex-abc.json")["state"], "done")
+
+    def test_copilot_camel_case_input_and_the_event_named_on_the_command_line(self):
+        base = {"sessionId": "s-1", "cwd": "/work/web", "timestamp": 1}
+        self.agent_event("copilot", base, 1, "sessionStart")
+        self.agent_event("copilot", dict(base, toolName="bash"), 2, "preToolUse")
+        self.assertEqual((self.read("copilot-s-1.json")["state"], self.read("copilot-s-1.json")["detail"]),
+                         ("working", "bash"))
+        self.agent_event("copilot", dict(base, toolName="bash"), 3, "permissionRequest")
+        self.assertEqual(self.read("copilot-s-1.json")["state"], "waiting")
+        self.agent_event("copilot", base, 4, "agentStop")
+        self.assertEqual(self.read("copilot-s-1.json")["state"], "done")
+        self.agent_event("copilot", base, 5, "sessionEnd")
+        self.assertEqual(self.read("copilot-s-1.json")["state"], "ended")
+
+    def test_the_command_line_picks_the_agent_and_event(self):
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"sessionId": "s-2", "cwd": "/w/x"}))), \
+                mock.patch.object(hook, "claude_process", lambda: (None, [], [])):
+            self.assertEqual(hook.main(["hook.py", "--agent", "copilot", "--event", "agentStop"]), 0)
+        self.assertEqual(self.read("copilot-s-2.json")["state"], "done")
 
 
 class PromptTests(unittest.TestCase):
@@ -557,7 +598,7 @@ class PluginTests(unittest.TestCase):
     def test_no_session_is_logged(self):
         self.store.list = []
         self.press(params={"project": "elsewhere"})
-        self.assertTrue(any("no Claude Code session of elsewhere" in line for line in self.logs()))
+        self.assertTrue(any("no coding agent session of elsewhere" in line for line in self.logs()))
 
 
 class TerminalTests(unittest.TestCase):
@@ -620,6 +661,47 @@ class TerminalTests(unittest.TestCase):
                 terminals.key(session("a"), "return", "SCREEN")
 
 
+class AgentPluginTests(unittest.TestCase):
+    def setUp(self):
+        self.sent = []
+        self.clock = Clock()
+        codex = session("codex-c", "waiting", project="api", at=9, detail="shell")._replace(agent="codex")
+        self.store = FakeStore([codex, session("a", "done", at=4)])
+        self.terminals = FakeTerminals()
+        self.plugin = plugin.Plugin(self.sent.append, self.store, self.terminals, FakeArtist(),
+                                    schedule=self.clock.schedule, start_threads=False, clock=self.clock)
+
+    def test_keys_name_the_agent_and_can_keep_to_one(self):
+        shown, _ = self.plugin.chosen(self.plugin.sessions(), "m4315:3", {})
+        self.assertEqual(plugin.face_of("session", shown, 0)[:2], ("waiting", "Codex · api"))
+        shown, _ = self.plugin.chosen(self.plugin.sessions(), "m4315:3", {"agent": "claude"})
+        self.assertEqual(shown.id, "a")
+        self.assertEqual(plugin.face_of("session", shown, 0)[1], "repo")
+
+    def test_another_agents_prompt_is_never_answered_from_a_key(self):
+        self.terminals.looked = look(True, "yes", True)
+        self.plugin.handle({"type": "appear", "key": "k1", "action": "session", "params": {"answer": True},
+                            "control": {"module": "m4315", "index": 3}})
+        self.plugin.poll_once()
+        self.clock.now += 5
+        self.terminals.calls.clear()
+        self.plugin.handle({"type": "invoke", "request": 1, "action": "session", "params": {"answer": True},
+                            "input": {"gesture": "pressed", "control": {"module": "m4315", "index": 3}}})
+        self.plugin.handle({"type": "event", "action": "session", "params": {"answer": True}, "gesture": "released",
+                            "control": {"module": "m4315", "index": 3}})
+        while self.plugin.work:
+            self.plugin.run_job(*self.plugin.take_job())
+        self.assertEqual(self.terminals.calls, [("focus", "codex-c")])
+
+    def test_the_condition_keeps_to_the_agent(self):
+        self.plugin.handle({"type": "check", "request": 1, "condition": "state",
+                            "params": {"state": "waiting", "agent": "claude"}})
+        self.plugin.handle({"type": "check", "request": 2, "condition": "state",
+                            "params": {"state": "waiting", "agent": "codex"}})
+        results = {m["request"]: m["value"] for m in self.sent if m["type"] == "result"}
+        self.assertEqual(results, {1: False, 2: True})
+
+
 class InstallTests(unittest.TestCase):
     def test_install_twice_then_remove_gives_back_the_settings(self):
         mine = {"statusLine": {"type": "command", "command": "~/bin/line.sh", "padding": 0},
@@ -635,6 +717,40 @@ class InstallTests(unittest.TestCase):
         self.assertIn("statusline '~/bin/line.sh'", settings["statusLine"]["command"])
         install_hooks.uninstall(settings)
         self.assertEqual(settings, mine)
+
+    def test_codex_hooks_have_its_events_no_status_line_and_name_the_agent(self):
+        settings = install_hooks.install({}, agent="codex")
+        self.assertEqual(sorted(settings["hooks"]), sorted(install_hooks.CODEX_EVENTS))
+        self.assertNotIn("statusLine", settings)
+        command = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
+        self.assertTrue(command.endswith("hook.py --agent codex") or command.endswith("hook.py' --agent codex"))
+        install_hooks.uninstall(settings)
+        self.assertEqual(settings, {})
+
+    def test_codex_and_copilot_files_follow_their_homes(self):
+        self.assertEqual(install_hooks.default_codex_hooks({"CODEX_HOME": "/c"}), "/c/hooks.json")
+        self.assertEqual(install_hooks.default_copilot_hooks({"COPILOT_HOME": "/p"}), "/p/hooks/openstreamhub.json")
+        self.assertTrue(install_hooks.default_copilot_hooks({}).endswith("/.copilot/hooks/openstreamhub.json"))
+
+    def test_copilot_gets_a_file_of_its_own_that_remove_deletes_and_another_file_is_left_alone(self):
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "hooks", "openstreamhub.json")
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(install_hooks.main(["--agent", "copilot", "--settings", path]), 0)
+        with open(path) as file:
+            written = json.load(file)
+        self.assertEqual(written["version"], 1)
+        self.assertEqual(sorted(written["hooks"]), sorted(install_hooks.COPILOT_EVENTS))
+        self.assertIn("--agent copilot --event agentStop", written["hooks"]["agentStop"][0]["bash"])
+        with mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(install_hooks.main(["--agent", "copilot", "--settings", path, "--remove"]), 0)
+        self.assertFalse(os.path.exists(path))
+        with open(path, "w") as file:
+            file.write('{"version": 1, "hooks": {}}')
+        with mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(install_hooks.main(["--agent", "copilot", "--settings", path]), 1)
+        with open(path) as file:
+            self.assertEqual(file.read(), '{"version": 1, "hooks": {}}')
 
     def test_without_a_status_line_of_your_own_remove_takes_it_out(self):
         settings = install_hooks.install({})

@@ -10,6 +10,10 @@ Options:
     --settings PATH    another settings file than Claude Code's own: settings.json in $CLAUDE_CONFIG_DIR when that
                        is set, as Claude Code reads it, otherwise ~/.claude/settings.json
     --dry-run          print the settings it would write, and write nothing
+    --agent NAME       claude (the default), codex for OpenAI Codex CLI ($CODEX_HOME/hooks.json, else
+                       ~/.codex/hooks.json; review them once with /hooks in Codex, which runs only hooks you trusted),
+                       or copilot for GitHub Copilot CLI (a file of its own, ~/.copilot/hooks/openstreamhub.json, or in
+                       $COPILOT_HOME/hooks). Neither has a status line, so --no-statusline is implied.
 
 Before it adds the hooks to settings that do not have them, the settings file is copied next to itself
 (settings.json.osh-backup); later runs leave that copy alone, so it keeps your settings from before the plugin. A settings file that is a symbolic link (a
@@ -36,6 +40,10 @@ INSTALLED = os.path.expanduser("~/Library/Application Support/dev.openstreamhub/
 MARK = "com.github.goniszewski.claudecode/hook.py"  # how the plugin's commands are told apart from yours
 EVENTS = ("SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse",
           "PermissionRequest", "Notification", "Stop")
+CODEX_EVENTS = ("SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse",
+                "PermissionRequest", "Stop")
+COPILOT_EVENTS = ("sessionStart", "sessionEnd", "userPromptSubmitted", "preToolUse", "postToolUse",
+                  "postToolUseFailure", "permissionRequest", "agentStop")
 
 
 def default_settings(environ=os.environ):
@@ -44,8 +52,29 @@ def default_settings(environ=os.environ):
     return os.path.join(os.path.expanduser(folder), "settings.json")
 
 
-def hook_command():
-    return "%s %s" % (PYTHON, shlex.quote(HOOK))
+def default_codex_hooks(environ=os.environ):
+    return os.path.join(os.path.expanduser(environ.get("CODEX_HOME") or "~/.codex"), "hooks.json")
+
+
+def default_copilot_hooks(environ=os.environ):
+    folder = os.path.join(environ["COPILOT_HOME"], "hooks") if environ.get("COPILOT_HOME") else "~/.copilot/hooks"
+    return os.path.join(os.path.expanduser(folder), "openstreamhub.json")
+
+
+def hook_command(agent="claude", event=None):
+    command = "%s %s" % (PYTHON, shlex.quote(HOOK))
+    if agent != "claude":
+        command += " --agent " + agent
+    if event:
+        command += " --event " + event
+    return command
+
+
+def copilot_hooks():
+    """The whole hooks file for Copilot CLI: one command per event, which names the event, since Copilot's input may
+    not. Copilot runs hooks in turn and waits for each, so they get a short timeout; the hook only writes a file."""
+    return {"version": 1, "hooks": {event: [{"type": "command", "bash": hook_command("copilot", event), "timeoutSec": 5}]
+                                    for event in COPILOT_EVENTS}}
 
 
 def statusline_command(wrapped):
@@ -106,17 +135,17 @@ def remove_hooks(settings):
         del settings["hooks"]
 
 
-def install(settings, statusline=True):
+def install(settings, statusline=True, agent="claude"):
     hooks = settings.get("hooks", {})
     if not isinstance(hooks, dict) or any(not isinstance(groups, list) for groups in hooks.values()):
         raise SettingsError('"hooks" is not an object of lists, as Claude Code expects; nothing was changed')
     remove_hooks(settings)
     hooks = settings.setdefault("hooks", {})
-    for event in EVENTS:
+    for event in (CODEX_EVENTS if agent == "codex" else EVENTS):
         hooks.setdefault(event, []).append(
-            {"hooks": [{"type": "command", "command": hook_command(), "async": True, "timeout": 10}]})
+            {"hooks": [{"type": "command", "command": hook_command(agent), "async": True, "timeout": 10}]})
     current = settings.get("statusLine")
-    if statusline and (current is None or isinstance(current, dict) and current.get("type") == "command"):
+    if statusline and agent == "claude" and (current is None or isinstance(current, dict) and current.get("type") == "command"):
         wrapped = ""
         if isinstance(current, dict) and current.get("type") == "command" and current.get("command"):
             inner = wrapped_of(current["command"])
@@ -145,7 +174,13 @@ def main(argv):
     parser.add_argument("--no-statusline", action="store_true")
     parser.add_argument("--settings", default=default_settings())
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--agent", choices=("claude", "codex", "copilot"), default="claude")
     options = parser.parse_args(argv)
+    if options.agent == "copilot":
+        return copilot(options)
+    if options.agent == "codex" and options.settings == default_settings():
+        options.settings = default_codex_hooks()
+    what = {"claude": "Claude Code", "codex": "Codex"}[options.agent]
 
     path = os.path.realpath(options.settings)  # a symbolic link is changed where it points
     settings = {}
@@ -165,7 +200,7 @@ def main(argv):
         if options.remove:
             uninstall(settings)
         else:
-            install(settings, statusline=not options.no_statusline)
+            install(settings, statusline=not options.no_statusline, agent=options.agent)
     except SettingsError as error:
         print("%s: %s" % (path, error), file=sys.stderr)
         return 1
@@ -188,12 +223,49 @@ def main(argv):
         print("Took the Claude Code plugin's hooks out of %s." % path)
     else:
         print("Added the Claude Code plugin's hooks to %s. Sessions started from now on show on the keys;" % path)
-        print("restart Claude Code sessions that are already running.")
+        print("restart %s sessions that are already running." % what)
+        if options.agent == "codex":
+            print("Codex runs only hooks you trusted: run /hooks in Codex once and trust them.")
     if os.path.exists(path + ".osh-backup"):
         print("Your settings from before the plugin are in %s.osh-backup." % path)
     if not options.remove and not HOOK.startswith(INSTALLED + os.sep):
         print("Note: the hooks run %s, not the copy OpenStreamHub installed (%s); they keep working only while "
               "this file stays where it is." % (HOOK, INSTALLED), file=sys.stderr)
+    return 0
+
+
+def copilot(options):
+    """Writes, or removes, the plugin's own hooks file for GitHub Copilot CLI. A file there that is not the plugin's
+    is left alone."""
+    path = os.path.realpath(options.settings if options.settings != default_settings() else default_copilot_hooks())
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as file:
+                text = file.read()
+        except OSError as error:
+            print("%s could not be read (%s); nothing was changed" % (path, error), file=sys.stderr)
+            return 1
+        if MARK not in text:
+            print("%s is not the plugin's hooks file; nothing was changed" % path, file=sys.stderr)
+            return 1
+    if options.remove:
+        if options.dry_run:
+            print("would remove %s" % path)
+        elif os.path.exists(path):
+            os.remove(path)
+            print("Removed the Claude Code plugin's Copilot CLI hooks, %s." % path)
+        return 0
+    output = json.dumps(copilot_hooks(), indent=2) + "\n"
+    if options.dry_run:
+        print(output, end="")
+        return 0
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    temporary = path + ".osh-tmp"
+    with open(temporary, "w", encoding="utf-8") as file:
+        file.write(output)
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+    print("Added the Claude Code plugin's hooks for GitHub Copilot CLI in %s; restart running Copilot CLI sessions." % path)
     return 0
 
 

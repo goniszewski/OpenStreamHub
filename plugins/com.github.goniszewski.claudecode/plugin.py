@@ -17,6 +17,11 @@ status line (`hook.py statusline`). Presses work as on "session", without answer
 
 Condition "state": whether a session (of the project, when set) is waiting for you, working, done or idle.
 
+OpenAI Codex CLI and GitHub Copilot CLI sessions show too, once their hooks are installed (`install_hooks.py --agent
+codex` or `--agent copilot`): their keys name the agent beside the project. Every action and the condition take an
+"Agent" (any, by default). Permission prompts are only ever answered from a key for Claude Code, whose prompt the plugin
+knows; for the others a press brings the terminal to the front.
+
 Fields it does not know, in any message, are ignored: newer apps may add some.
 """
 
@@ -134,7 +139,22 @@ def answers(params):
 
 # --- Sessions, as the hooks wrote them ---
 
-Session = collections.namedtuple("Session", "id state detail project at pid ttys pids terminal used cost")
+Session = collections.namedtuple("Session", "id state detail project at pid ttys pids terminal used cost agent",
+                                 defaults=("claude",))
+AGENTS = ("claude", "codex", "copilot")
+AGENT_LABELS = {"codex": "Codex", "copilot": "Copilot"}  # shown beside the project; Claude Code shows none
+
+
+def agent_of(params):
+    """The agent a key or condition is for, or "" for any."""
+    value = (params or {}).get("agent", "any")
+    return value if value in AGENTS else ""
+
+
+def shown_project(session):
+    """The project as a key shows it: with the agent's name in front for an agent other than Claude Code."""
+    label = AGENT_LABELS.get(session.agent)
+    return "%s · %s" % (label, session.project) if label and session.project else (label or session.project)
 
 
 def alive(pid):
@@ -225,13 +245,15 @@ class Store:
                 session, record["state"], short(record.get("detail"), 64), short(record.get("project"), 64), at,
                 pid, tuple(t for t in ttys if isinstance(t, str) and re.match(r"^/dev/tty[a-z0-9]+$", t)),
                 tuple(p for p in pids if isinstance(p, int) and not isinstance(p, bool) and p > 1), terminal,
-                number(meter.get("used")), number(meter.get("cost"))))
+                number(meter.get("used")), number(meter.get("cost")),
+                record.get("agent") if record.get("agent") in AGENTS else "claude"))
         return found
 
 
-def ordered(sessions, project=""):
-    """The sessions of `project` (all when empty), the one that most needs you first, then the latest."""
-    chosen = [s for s in sessions if not project or s.project.lower() == project]
+def ordered(sessions, project="", agent=""):
+    """The sessions of `project` (all when empty) and of `agent` (any when empty), the one that most needs you first,
+    then the latest."""
+    chosen = [s for s in sessions if (not project or s.project.lower() == project) and (not agent or s.agent == agent)]
     return sorted(chosen, key=lambda s: (RANK[s.state], -s.at, s.id))
 
 
@@ -398,8 +420,8 @@ def face_of(action, session, others, dial=False):
     if action == "context":
         used = "" if session.used is None else str(int(round(min(100, max(0, session.used)))))
         cost = "" if session.cost is None else "$%.2f" % session.cost
-        return ("meter", used, cost, session.project)
-    return (session.state, session.project, session.detail, str(others) if others else "")
+        return ("meter", used, cost, shown_project(session))
+    return (session.state, shown_project(session), session.detail, str(others) if others else "")
 
 
 # --- Presses ---
@@ -537,7 +559,7 @@ class Plugin:
 
     def chosen(self, sessions, control, params):
         """(the session a key shows, how many others of its project need you)."""
-        listed = ordered(sessions, project_of(params))
+        listed = ordered(sessions, project_of(params), agent_of(params))
         if not listed:
             return None, 0
         shown = listed[0]
@@ -636,7 +658,7 @@ class Plugin:
             return
         params = message.get("params") or {}
         state = params.get("state", "waiting")
-        listed = ordered(self.sessions(), project_of(params))
+        listed = ordered(self.sessions(), project_of(params), agent_of(params))
         self.send({"type": "result", "request": request, "ok": True, "value": any(s.state == state for s in listed)})
 
     # --- Presses, one at a time ---
@@ -670,12 +692,13 @@ class Plugin:
                 drawn = self.on_key.get(control)
             # the session whose picture the key shows, when it is still there
             if drawn is not None:
-                session = next((s for s in ordered(sessions, project_of(params)) if s.id == drawn[0]), session)
+                session = next((s for s in ordered(sessions, project_of(params), agent_of(params)) if s.id == drawn[0]), session)
             if session is None:
-                self.log("no Claude Code session%s is running with the hooks installed" %
-                         (" of %s" % params.get("project") if project_of(params) else ""), once=True)
+                self.log("no %s session%s is running with the hooks installed" %
+                         ({"codex": "Codex", "copilot": "Copilot CLI"}.get(agent_of(params), "coding agent"),
+                          " of %s" % params.get("project") if project_of(params) else ""), once=True)
                 return
-            if action == "session" and answers(params) and session.state == "waiting":
+            if action == "session" and answers(params) and session.state == "waiting" and session.agent == "claude":
                 if self.answer(kind, session, control):
                     return
             if kind == "long":
@@ -751,7 +774,7 @@ class Plugin:
             return self.front_since.setdefault(session.id, self.clock())
 
     def cycle(self, control, params, step):
-        listed = ordered(self.sessions(), project_of(params))
+        listed = ordered(self.sessions(), project_of(params), agent_of(params))
         if not listed:
             return
         shown, _ = self.chosen(listed, control, params)

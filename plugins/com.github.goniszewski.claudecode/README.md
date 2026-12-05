@@ -9,7 +9,7 @@ An OpenStreamHub plugin that puts your [Claude Code](https://code.claude.com) se
 
 On the M131E dial, an action drawn on a dial function shows while that function is current: **Context and cost** as a large ring around the screen with the percentage, the project and the cost inside, and **Session status** as on a key, enlarged. Bind it to the function's turn (turning then shows the next or previous session), and leave the dial screen on anything but Off in the profile's dial settings. The dial is one control, so a session chosen by turning it shows on every dial function of this plugin.
 
-Which session a key shows: the one that most needs you (waiting for you, then done, then working, then idle, the latest first), of the key's **Project** when it is set (the project folder's name, such as `OpenStreamHub`). A done session you bring to the front from the key counts as seen and shows idle.
+Which session a key shows: the one that most needs you (waiting for you, then done, then working, then idle, the latest first), of the key's **Project** when it is set (the project folder's name, such as `OpenStreamHub`), and of its **Agent** when that is not **Any** (see [Codex and Copilot](#codex-and-copilot)). A done session you bring to the front from the key counts as seen and shows idle.
 
 | On a key | Does |
 | --- | --- |
@@ -18,7 +18,7 @@ Which session a key shows: the one that most needs you (waiting for you, then do
 
 On a knob, the dial or a roller, turning shows the next or previous session, and a press works as on a key.
 
-The condition **A Claude Code session is…** lets an if / else test whether a session (of a project, when set) is waiting for you, working, done or idle.
+The condition **A coding agent session is…** lets an if / else test whether a session (of a project, when set) is waiting for you, working, done or idle.
 
 **Bind it to the key's own Press, and leave its Release unbound**: a long press is told apart only on a key the app draws for this action. Anywhere else a press acts at once.
 
@@ -36,6 +36,26 @@ Before it types anything, the plugin reads the terminal's text and checks that t
 This works in **iTerm2** and **Terminal**, whose text the plugin can read, and only in the tab or session whose terminal is the Claude Code process's (or one above it, as when a wrapper gives Claude Code a terminal of its own). Under tmux or screen, in other terminal apps (also one started from iTerm2 or Terminal), and in editors, a press only brings the app forward: there the plugin cannot tell one pane from another. In iTerm2 the keys go to that session only; in Terminal they are key presses, sent only while that tab is in front and Terminal is the frontmost app.
 
 When a prompt is answered in the terminal itself, the key goes back to working within about two seconds (iTerm2 and Terminal), or at the next thing Claude Code does.
+
+## Codex and Copilot
+
+The same keys can follow sessions of **OpenAI Codex CLI** and **GitHub Copilot CLI**, which have hooks of their own. Add theirs with `--agent`:
+
+```sh
+PLUGIN="$HOME/Library/Application Support/dev.openstreamhub/plugins/com.github.goniszewski.claudecode"
+/usr/bin/python3 "$PLUGIN/install_hooks.py" --agent codex     # writes $CODEX_HOME/hooks.json, else ~/.codex/hooks.json
+/usr/bin/python3 "$PLUGIN/install_hooks.py" --agent copilot   # writes ~/.copilot/hooks/openstreamhub.json (or in $COPILOT_HOME/hooks)
+```
+
+Codex runs only hooks you have trusted: run `/hooks` in Codex once and trust them. Copilot gets a file of its own, which `--remove` deletes (a file of that name that the plugin did not write is left alone). `--remove` with the same `--agent` takes them out again.
+
+Each action and the condition have an **Agent** setting: **Any** (the default) shows whichever session most needs you, or pick one agent. A session of another agent shows its name before the project, such as `Codex · api`.
+
+What differs from Claude Code:
+
+- Neither has a status line, so **Context and cost** stays empty for them.
+- **Answer permission prompts** works for Claude Code only; for Codex and Copilot a press only brings the terminal forward.
+- Both are read from their hooks documentation and unit-tested with recorded hook input, not yet with the real tools.
 
 ## Install
 
@@ -61,4 +81,4 @@ The first time the plugin reads or brings forward iTerm2 or Terminal, macOS asks
 
 ## Tests
 
-From this folder: `/usr/bin/python3 -B -m unittest discover -s tests`. Terminals are faked, so the tests bring nothing to the front and type nothing; one test draws every key face with `render.js`.
+From this folder: `/usr/bin/python3 -B -m unittest discover -s tests`. They cover the Codex and Copilot hooks too. Terminals are faked, so the tests bring nothing to the front and type nothing; one test draws every key face with `render.js`.

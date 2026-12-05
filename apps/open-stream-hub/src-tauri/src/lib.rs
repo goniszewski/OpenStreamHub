@@ -968,6 +968,7 @@ fn disable_plugin(app: tauri::AppHandle, id: String) -> Result<(), String> {
 // a secret of that id. The value is never returned; the listing says only whether one is set.
 #[tauri::command(async)]
 fn set_plugin_secret(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     secrets: State<'_, plugin_secrets::PluginSecrets>,
     plugin: String,
@@ -977,11 +978,17 @@ fn set_plugin_secret(
     let (manifest, _) =
         plugins::installed(state.app_data.as_deref().map_err(Clone::clone)?, &plugin)?;
     manifest.check_secret(&param, &value)?;
-    secrets.set(&plugin, &param, &value)
+    secrets.set(&plugin, &param, &value)?;
+    // A running plugin that takes its secrets at start hears the new one now.
+    if let Some(host) = app.try_state::<plugin_host::PluginHost>() {
+        host.send_secrets(&plugin);
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
 fn forget_plugin_secret(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     secrets: State<'_, plugin_secrets::PluginSecrets>,
     plugin: String,
@@ -996,7 +1003,11 @@ fn forget_plugin_secret(
     {
         return Err(format!("{} has no secret parameter {param}", manifest.name));
     }
-    secrets.forget(&plugin, &param)
+    secrets.forget(&plugin, &param)?;
+    if let Some(host) = app.try_state::<plugin_host::PluginHost>() {
+        host.send_secrets(&plugin);
+    }
+    Ok(())
 }
 
 // The system's folder dialog, to pick a plugin's folder to install. `None` when the user cancels.

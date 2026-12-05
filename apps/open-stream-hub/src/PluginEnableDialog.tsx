@@ -71,6 +71,7 @@ export function PluginReviewBody({ manifest, folder, stored = [], warningId, int
         <li>{permissions?.network?.length ? richText(t('plugins.permissions.network'), { hosts: codeList(permissions.network) }) : t('plugins.permissions.noNetwork')}</li>
         <li>{permissions?.variables?.length ? richText(t('plugins.permissions.variables'), { names: codeList(permissions.variables) }) : t('plugins.permissions.noVariables')}</li>
         <li>{permissions?.programs ? t('plugins.permissions.programs') : t('plugins.permissions.noPrograms')}</li>
+        {permissions?.secrets_at_start && <li>{t('plugins.permissions.secretsAtStart')}</li>}
       </ul>
       <p className="plugin-enable-secrets">{secrets.length ? t('plugins.dialog.secrets', { labels: secrets.join(', ') }) : t('plugins.dialog.noSecrets')}</p>
       {storedLabels.length > 0 && <p className="plugin-enable-stored">{t('plugins.dialog.storedSecrets', { labels: storedLabels.join(', ') })}</p>}

@@ -50,5 +50,5 @@
       ]
     }
   ],
-  "permissions": { "network": ["homeassistant.local:8123"], "programs": true }
+  "permissions": { "network": ["homeassistant.local:8123"], "programs": true, "secrets_at_start": true }
 }

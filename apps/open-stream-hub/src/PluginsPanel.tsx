@@ -191,6 +191,7 @@ function PluginItem({ plugin, invoke, refresh, onReview, onRemove, removeDisable
           {permissions?.network?.length ? richText(t('plugins.permissions.network'), { hosts: codeList(permissions.network) }) : t('plugins.permissions.noNetwork')}{' '}
           {permissions?.variables?.length ? richText(t('plugins.permissions.variables'), { names: codeList(permissions.variables) }) : t('plugins.permissions.noVariables')}{' '}
           {permissions?.programs ? t('plugins.permissions.programs') : t('plugins.permissions.noPrograms')}
+          {permissions?.secrets_at_start && ` ${t('plugins.permissions.secretsAtStart')}`}
         </dd>
       </dl>
       <p className="fine-print">{t('plugins.permissions.note')}</p>

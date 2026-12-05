@@ -1116,6 +1116,7 @@ export const en = {
   'plugins.permissions.noVariables': 'Sets no variables.',
   'plugins.permissions.programs': 'Starts other programs.',
   'plugins.permissions.noPrograms': 'Starts no other programs.',
+  'plugins.permissions.secretsAtStart': 'Gets its secrets when it starts, not only when a key is pressed, so its keys can show live state at once.',
   'plugins.permissions.note': 'A plugin runs as you, so this is what it says, not a limit: only install plugins you trust.',
   'plugins.notEnabled': 'Not enabled. It does not run until you review what it declares and enable it.',
   'plugins.changed': '`plugin.json` changed since you enabled it, so it does not run until you review it again.',

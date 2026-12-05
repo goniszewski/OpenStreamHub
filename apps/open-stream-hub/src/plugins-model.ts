@@ -12,7 +12,11 @@ export interface PluginParam {
   // plugin and parameter id, never in the profile.
   variables?: boolean; secret?: boolean;
   min?: number; max?: number; choices?: PluginChoice[]; default?: PluginValue;
+  // Text only, not secret: the editor asks the plugin for values to suggest (the plugin_lookup command).
+  lookup?: boolean;
 }
+// One value a plugin suggests for a lookup parameter, and what the editor shows for it.
+export interface PluginLookupValue { value: string; label: string }
 // events: the plugin hears the other input on controls bound to this action. image: it draws the keys whose first
 // binding runs this action, while a Live run uses them, and hears when they are on screen. fader: a fader may run it, with
 // each move, and the plugin hears the fader's position in the input.

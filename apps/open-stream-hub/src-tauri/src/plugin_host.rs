@@ -20,6 +20,9 @@
 //!   A plugin whose manifest has the `secrets_at_start` permission is also sent `{"type":"secrets","values":{…}}`
 //!   after its `welcome`, and again when one of its secrets is set or forgotten, with each stored secret that is set
 //!   ([`PluginHost::send_secrets`]).
+//! - The editor's `{"type":"lookup","request":9,"action":"run","param":"name","params":{…},"timeout_ms":5000}`, for a
+//!   text parameter whose manifest says `lookup`, is answered with a `result` that carries `values`
+//!   ([`PluginHost::lookup`]); it starts the plugin when no executing run uses it, and keeps it a while.
 //!
 //! A check goes the same way as an invoke, from a module's `plugin_check` record, against the manifest's
 //! `conditions`: the same secrets, limits and order, and its answer must carry a boolean `value`, which goes back to
@@ -146,6 +149,25 @@ const TICK: Duration = Duration::from_millis(100);
 /// How long a plugin keeps running after the last run that used it stopped executing, so a module run that restarts
 /// (a large profile change, a replug) does not restart its plugins.
 pub const LINGER: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5_000 });
+
+/// How long the editor waits for a plugin to start for a lookup, and then for its answer.
+const LOOKUP_START: Duration = Duration::from_millis(if cfg!(test) { 3_000 } else { 10_000 });
+const LOOKUP_TIMEOUT: Duration = Duration::from_millis(if cfg!(test) { 1_000 } else { 5_000 });
+/// How long a plugin started for the editor's lookups keeps running after the last one, so the next field the user
+/// opens is answered at once.
+pub const LOOKUP_LINGER: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 60_000 });
+/// The most values a lookup passes on to the editor, and the longest label; longer lists are cut.
+pub const MAX_LOOKUP_VALUES: usize = 500;
+const MAX_LOOKUP_LABEL_BYTES: usize = 128;
+/// The usage key of the editor's lookups of one plugin: a space never appears in a module run's service id.
+const LOOKUP_USAGE: &str = "editor lookup ";
+
+/// One value a plugin offers for a parameter, with what the editor shows for it.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct LookupValue {
+    pub value: String,
+    pub label: String,
+}
 
 /// What one invoke or check is answered with: for a check, `Some` of the plugin's `value`; for an invoke, `None`.
 pub type Answer = Result<Option<bool>, String>;
@@ -528,6 +550,8 @@ struct Instance {
     dropped_images: u64,
     /// Grows with every `secrets` message asked for, so only the newest one read is sent.
     secrets_round: u64,
+    /// The editor's lookups it has not answered yet: when each gives up, and where its answer goes.
+    lookups: HashMap<u64, (Instant, mpsc::Sender<Value>)>,
 }
 
 impl Instance {
@@ -557,6 +581,7 @@ impl Instance {
             image_rate: Window::default(),
             dropped_images: 0,
             secrets_round: 0,
+            lookups: HashMap::new(),
         }
     }
 
@@ -587,6 +612,8 @@ struct State {
     /// The fingerprint the user enabled for each plugin.
     approved: Approved,
     next_request: u64,
+    /// The plugins kept running for the editor's lookups, until when.
+    lookups_until: HashMap<String, Instant>,
 }
 
 impl State {
@@ -1711,10 +1738,18 @@ impl PluginHost {
     /// their deadline (the module has given up on them).
     fn tick(&self) {
         let mut pings = Vec::new();
+        let mut lookups_done = Vec::new();
         {
             let mut guard = self.lock();
             let state = &mut *guard;
             let now = Instant::now();
+            state.lookups_until.retain(|id, until| {
+                let keep = *until > now;
+                if !keep {
+                    lookups_done.push(id.clone());
+                }
+                keep
+            });
             let ids: Vec<String> = state.instances.keys().cloned().collect();
             for id in ids {
                 if state.instances[&id]
@@ -1730,6 +1765,7 @@ impl PluginHost {
                     continue;
                 };
                 instance.pending.retain(|_, pending| pending.deadline > now);
+                instance.lookups.retain(|_, (deadline, _)| *deadline > now);
                 let exited = instance
                     .child
                     .as_mut()
@@ -1775,6 +1811,9 @@ impl PluginHost {
             if conn.send(&json!({"type":"ping"})).is_err() {
                 self.connection_lost(&id, &conn, "the plugin's connection broke");
             }
+        }
+        for id in lookups_done {
+            self.set_usage(&format!("{LOOKUP_USAGE}{id}"), None);
         }
     }
 
@@ -2043,11 +2082,20 @@ impl PluginHost {
                 let Some(request) = message["request"].as_u64() else {
                     return;
                 };
-                let pending = self
-                    .lock()
-                    .instances
-                    .get_mut(id)
-                    .and_then(|instance| instance.pending.remove(&request));
+                let (pending, lookup) = {
+                    let mut state = self.lock();
+                    match state.instances.get_mut(id) {
+                        Some(instance) => match instance.pending.remove(&request) {
+                            Some(pending) => (Some(pending), None),
+                            None => (None, instance.lookups.remove(&request)),
+                        },
+                        None => (None, None),
+                    }
+                };
+                if let Some((_, lookup)) = lookup {
+                    let _ = lookup.send(message.clone());
+                    return;
+                }
                 let Some(pending) = pending else {
                     return;
                 };
@@ -2551,6 +2599,157 @@ impl PluginHost {
         }
     }
 
+    /// Asks the plugin `id` for the values it offers for the parameter `param` of its action or condition `named`, for
+    /// the editor; `params` are the other parameters as the editor holds them (variables not filled in), of which
+    /// only the declared ones that are not secret are sent. A plugin no executing run uses is started for this, and
+    /// kept running for [`LOOKUP_LINGER`] after the last lookup, as an executing run would keep it. Waits up to
+    /// [`LOOKUP_START`] for it to connect and [`LOOKUP_TIMEOUT`] for its answer: call it off the main thread.
+    pub fn lookup(
+        &self,
+        id: &str,
+        kind: PluginUseKind,
+        named: &str,
+        param: &str,
+        params: &BTreeMap<String, PluginValue>,
+    ) -> Result<Vec<LookupValue>, String> {
+        if self.0.stopped.load(Ordering::SeqCst) {
+            return Err(crate::service::SHUTTING_DOWN.into());
+        }
+        // Kept running while this lookup lasts, and for a while after it.
+        self.keep_for_lookups(id, LOOKUP_START + LOOKUP_TIMEOUT + TICK);
+        let usage = format!("{LOOKUP_USAGE}{id}");
+        // Starts it, or keeps it running; a plugin already in use is left as it is.
+        self.set_usage(&usage, Some(BTreeSet::from([id.to_string()])));
+        let looked_up = self.ask_lookup(id, kind, named, param, params);
+        self.keep_for_lookups(id, LOOKUP_LINGER);
+        looked_up
+    }
+
+    /// Keeps the plugin `id` running for lookups for at least `time` from now.
+    fn keep_for_lookups(&self, id: &str, time: Duration) {
+        let until = Instant::now() + time;
+        let mut state = self.lock();
+        let kept = state.lookups_until.entry(id.to_string()).or_insert(until);
+        *kept = (*kept).max(until);
+    }
+
+    /// Waits for the plugin `id` to connect, then sends it one lookup and waits for its answer.
+    fn ask_lookup(
+        &self,
+        id: &str,
+        kind: PluginUseKind,
+        named: &str,
+        param: &str,
+        params: &BTreeMap<String, PluginValue>,
+    ) -> Result<Vec<LookupValue>, String> {
+        let waited = Instant::now();
+        let (receiver, request) = loop {
+            {
+                let mut state = self.lock();
+                state.next_request += 1;
+                let request = state.next_request;
+                let instance = state
+                    .instances
+                    .get_mut(id)
+                    .ok_or_else(|| format!("{id} is not installed"))?;
+                match (&instance.child, &instance.conn, &instance.manifest) {
+                    (Some(_), Some(conn), Some(manifest)) => {
+                        let declared = plugins::lookup_param(manifest, kind, named, param)?;
+                        let others = manifest.params_of(kind, named).unwrap_or_default();
+                        let sent: BTreeMap<&String, &PluginValue> = params
+                            .iter()
+                            .filter(|(name, _)| {
+                                *name != &declared.id
+                                    && others
+                                        .iter()
+                                        .any(|other| &other.id == *name && !other.is_secret())
+                            })
+                            .collect();
+                        let mut message = json!({
+                            "type": "lookup",
+                            "request": request,
+                            "param": param,
+                            "params": sent,
+                            "timeout_ms": u64::try_from(LOOKUP_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                        });
+                        message[kind.noun()] = json!(named);
+                        if message.to_string().len() > MAX_LINE {
+                            return Err(format!(
+                                "the lookup would be longer than the {} KiB a plugin line may hold",
+                                MAX_LINE / 1024
+                            ));
+                        }
+                        let (answer, receiver) = mpsc::channel();
+                        instance
+                            .lookups
+                            .insert(request, (Instant::now() + LOOKUP_TIMEOUT, answer));
+                        let conn = Arc::clone(conn);
+                        drop(state);
+                        if conn.send(&message).is_err() {
+                            self.connection_lost(id, &conn, "the plugin's connection broke");
+                            return Err(format!("{id} could not be reached"));
+                        }
+                        break (receiver, request);
+                    }
+                    // `launch` starts the process at once, so without one it is not starting.
+                    (None, _, _) => {
+                        return Err(match &instance.last_error {
+                            Some(error) => format!("{id} is not running: {error}"),
+                            None => format!("{id} is not running"),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if waited.elapsed() >= LOOKUP_START {
+                return Err(format!("{id} did not start in time to offer values"));
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        let answer = receiver.recv_timeout(LOOKUP_TIMEOUT + TICK).map_err(|_| {
+            if let Some(instance) = self.lock().instances.get_mut(id) {
+                instance.lookups.remove(&request);
+            }
+            format!("{id} did not offer values in time")
+        })?;
+        if answer["ok"] != true {
+            let error = answer["error"]
+                .as_str()
+                .unwrap_or("the plugin could not offer values");
+            let error = self.0.secrets.redact(id, error);
+            return Err(truncate(&error, MAX_ERROR_BYTES));
+        }
+        let Some(values) = answer["values"].as_array() else {
+            return Err(format!("{id} answered the lookup without a list of values"));
+        };
+        Ok(values
+            .iter()
+            .filter_map(|item| {
+                let value = item["value"].as_str()?;
+                let label = item["label"].as_str().unwrap_or(value);
+                let line = |text: &str| {
+                    !text.chars().any(|c| {
+                        c.is_control() || cooltek_sdk_service::is_invisible_text_character(c)
+                    })
+                };
+                // Only a value the field could hold; a label that would not show is replaced by the value.
+                if value.is_empty() || value.len() > 2048 || !line(value) {
+                    return None;
+                }
+                let label = if label.trim().is_empty() || !line(label) {
+                    value
+                } else {
+                    label
+                };
+                Some(LookupValue {
+                    value: value.to_string(),
+                    label: truncate(label, MAX_LOOKUP_LABEL_BYTES),
+                })
+            })
+            .take(MAX_LOOKUP_VALUES)
+            .collect())
+    }
+
     /// The plugins Settings can show: every wanted one, with its state, last error and recent log.
     pub fn statuses(&self) -> Vec<Status> {
         let state = self.lock();
@@ -2575,6 +2774,7 @@ impl PluginHost {
         let instances: Vec<Instance> = {
             let mut state = self.lock();
             state.usage.clear();
+            state.lookups_until.clear();
             state
                 .instances
                 .drain()
@@ -2658,6 +2858,11 @@ mod tests {
                     { "id": "pin", "label": "PIN", "type": "text", "secret": true, "required": true }
                 ] },
                 { "id": "level", "label": "Level", "fader": true },
+                { "id": "scene", "label": "Scene", "params": [
+                    { "id": "name", "label": "Name", "type": "text", "lookup": true },
+                    { "id": "room", "label": "Room", "type": "text" },
+                    { "id": "code", "label": "Code", "type": "text", "secret": true }
+                ] },
                 { "id": "bulk", "label": "Bulk", "params": [
                     { "id": "s1", "label": "S1", "type": "text", "secret": true },
                     { "id": "s2", "label": "S2", "type": "text", "secret": true },
@@ -2857,6 +3062,92 @@ mod tests {
             "an invoke answered with a value"
         );
         answer.map(drop)
+    }
+
+    #[test]
+    fn a_lookup_starts_the_plugin_for_the_editor_and_passes_on_only_the_values_a_field_can_hold() {
+        let rig = rig(&["/bin/sleep", "30"]);
+        let host = rig.host.clone();
+        let params: BTreeMap<String, PluginValue> = serde_json::from_value(
+            json!({"room":"desk","code":"1234","stray":"x","name":"half typed"}),
+        )
+        .unwrap();
+        let asked = {
+            let (host, params) = (host.clone(), params.clone());
+            thread::spawn(move || host.lookup(ID, PluginUseKind::Action, "scene", "name", &params))
+        };
+        // No executing run uses the plugin: the lookup starts it.
+        wait_for("the plugin to start", || host.state_of(ID).is_some());
+        let (mut plugin, _) = Plugin::hello(&host, &host.token(ID));
+        let message = plugin.receive_message();
+        assert_eq!(message["type"], "lookup", "{message}");
+        assert_eq!(message["action"], "scene");
+        assert_eq!(message["param"], "name");
+        // Only the other declared parameters that are not secret.
+        assert_eq!(message["params"], json!({"room":"desk"}));
+        plugin.send(
+            json!({"type":"result","request":message["request"],"ok":true,"values":[
+                {"value":"Morning","label":"Good morning"},
+                {"value":"Night"},
+                {"value":"bad\nline","label":"Bad"},
+                {"value":"","label":"Empty"},
+                {"value":"Odd","label":"\u{7}"}
+            ]}),
+        );
+        assert_eq!(
+            asked.join().unwrap(),
+            Ok(vec![
+                LookupValue {
+                    value: "Morning".into(),
+                    label: "Good morning".into()
+                },
+                LookupValue {
+                    value: "Night".into(),
+                    label: "Night".into()
+                },
+                LookupValue {
+                    value: "Odd".into(),
+                    label: "Odd".into()
+                },
+            ])
+        );
+
+        // A parameter whose manifest does not say lookup is never asked about.
+        assert_eq!(
+            host.lookup(ID, PluginUseKind::Action, "scene", "room", &params),
+            Err("Lights does not offer values for room of its action scene".into())
+        );
+        // A plugin's refusal is passed on.
+        let asked = {
+            let host = host.clone();
+            thread::spawn(move || {
+                host.lookup(ID, PluginUseKind::Action, "scene", "name", &BTreeMap::new())
+            })
+        };
+        let message = plugin.receive_message();
+        plugin.send(json!({"type":"result","request":message["request"],"ok":false,"error":"no scenes yet"}));
+        assert_eq!(asked.join().unwrap(), Err("no scenes yet".into()));
+        // Unanswered, it gives up.
+        let silent = host.lookup(ID, PluginUseKind::Action, "scene", "name", &BTreeMap::new());
+        assert_eq!(silent, Err(format!("{ID} did not offer values in time")));
+
+        // A while after the last lookup, with no run using it, the plugin stops.
+        wait_for("the plugin to stop", || host.state_of(ID).is_none());
+    }
+
+    #[test]
+    fn a_lookup_of_a_plugin_that_cannot_start_says_why_at_once() {
+        let rig = rig_with(&["/bin/sleep", "30"], |_| Approved::default());
+        let started = Instant::now();
+        let error = rig
+            .host
+            .lookup(ID, PluginUseKind::Action, "scene", "name", &BTreeMap::new())
+            .unwrap_err();
+        assert!(
+            error.starts_with(&format!("{ID} is not running")),
+            "{error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

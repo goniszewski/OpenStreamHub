@@ -46,6 +46,9 @@ MAX_DIAL_IMAGE = 40 * 1024  # the same on the dial screen
 DIAL_MODULE = "m131e"
 KNOB_MODULE = "m003k"
 MAX_RESPONSE = 1024 * 1024  # an entity's state is small; more is refused
+MAX_LIST_RESPONSE = 16 * 1024 * 1024  # every entity's state, read only for the editor's suggestions
+MAX_SUGGESTIONS = 500  # the app keeps at most 500
+LOOKUP_WAIT_SECONDS = 3.0  # how long a lookup just after the start waits for the app's secrets
 REQUEST_SECONDS = 5.0
 CHECK_SECONDS = 3.0
 CHECK_MARGIN_SECONDS = 0.3
@@ -134,7 +137,8 @@ class Server:
     def __init__(self, open=None):
         self.open = open or OPENER.open
 
-    def request(self, base, token, method, path, body=None, timeout=REQUEST_SECONDS, answer=True):
+    def request(self, base, token, method, path, body=None, timeout=REQUEST_SECONDS, answer=True,
+                limit=MAX_RESPONSE):
         if not token:
             raise HomeAssistantError("no access token: set one in Settings > Plugins")
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -144,7 +148,7 @@ class Server:
         host = urllib.parse.urlsplit(base).netloc
         try:
             with self.open(request, timeout=max(0.1, timeout)) as response:
-                raw = response.read(MAX_RESPONSE + 1)
+                raw = response.read(limit + 1)
         except urllib.error.HTTPError as error:
             raise HomeAssistantError(explain_status(error.code, path, read_error(error)))
         except urllib.error.URLError as error:
@@ -155,8 +159,8 @@ class Server:
             raise HomeAssistantError("could not reach %s: %s" % (host, error))
         if not answer:
             return None  # a service call's answer (the states it changed) is not needed, however large
-        if len(raw) > MAX_RESPONSE:
-            raise HomeAssistantError("Home Assistant's answer was larger than %d bytes" % MAX_RESPONSE)
+        if len(raw) > limit:
+            raise HomeAssistantError("Home Assistant's answer was larger than %d bytes" % limit)
         try:
             return json.loads(raw.decode("utf-8")) if raw else None
         except ValueError:
@@ -169,6 +173,28 @@ class Server:
         if not isinstance(state.get("attributes"), dict):
             state["attributes"] = {}
         return state
+
+    def suggestions(self, base, token, param):
+        """(value, label) for every entity (param "entity") or service (param "service"), sorted by value."""
+        if param == "entity":
+            states = self.request(base, token, "GET", "/api/states", limit=MAX_LIST_RESPONSE)
+            found = {}
+            for state in states if isinstance(states, list) else []:
+                entity = state.get("entity_id") if isinstance(state, dict) else None
+                if isinstance(entity, str) and ENTITY.match(entity):
+                    found[entity] = friendly(entity, state)
+        elif param == "service":
+            domains = self.request(base, token, "GET", "/api/services", limit=MAX_LIST_RESPONSE)
+            found = {}
+            for domain in domains if isinstance(domains, list) else []:
+                services = domain.get("services") if isinstance(domain, dict) else None
+                for name in services if isinstance(services, dict) else []:
+                    service = "%s.%s" % (domain.get("domain"), name)
+                    if SERVICE.match(service):
+                        found[service] = service
+        else:
+            raise HomeAssistantError("no suggestions for %s" % param)
+        return sorted(found.items())
 
     def call(self, base, token, service, data, timeout=REQUEST_SECONDS):
         domain, name = service.split(".", 1)
@@ -555,6 +581,8 @@ class Plugin:
                 self.event(message)
         elif kind == "check":
             threading.Thread(target=self.check, args=(message,), daemon=True).start()
+        elif kind == "lookup":
+            threading.Thread(target=self.lookup, args=(message,), daemon=True).start()
         elif kind == "appear":
             self.appear(message)
         elif kind == "disappear":
@@ -670,6 +698,24 @@ class Plugin:
         if direction:
             item.update(direction=direction, step=step_of(params))
         self.queue(item)
+
+    def lookup(self, message):
+        """The editor's suggestions for an entity or a service, from the server in Settings > Plugins. Just after
+        the start the app's secrets may still be on their way, so it waits for them a moment."""
+        request = message.get("request")
+        try:
+            deadline = time.monotonic() + LOOKUP_WAIT_SECONDS
+            while not self.told_secrets and time.monotonic() < deadline:
+                time.sleep(0.05)
+            base = self.known_base()
+            token = self.token_for(base) if base else None
+            if not base or not token:
+                raise HomeAssistantError("set the address and the access token in Settings > Plugins first")
+            found = self.server.suggestions(base, token, message.get("param"))
+            values = [{"value": value, "label": label} for value, label in found[:MAX_SUGGESTIONS]]
+            self.send({"type": "result", "request": request, "ok": True, "values": values})
+        except Exception as error:
+            self.result(request, error)
 
     def check(self, message):
         request = message.get("request")

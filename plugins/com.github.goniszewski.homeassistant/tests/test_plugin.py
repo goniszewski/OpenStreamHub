@@ -36,6 +36,7 @@ class FakeOpen:
         self.requests = []
         self.states = {}
         self.fail = {}  # path -> (code, body) or an exception
+        self.services = []
 
     def __call__(self, request, timeout=None):
         path = request.full_url[len(BASE):]
@@ -47,6 +48,10 @@ class FakeOpen:
         if failure:
             code, text = failure
             raise urllib.error.HTTPError(request.full_url, code, "error", {}, io.BytesIO(text.encode("utf-8")))
+        if path == "/api/states":
+            return Response(json.dumps(list(self.states.values())).encode("utf-8"))
+        if path == "/api/services" and request.get_method() == "GET":
+            return Response(json.dumps(self.services).encode("utf-8"))
         if path.startswith("/api/states/"):
             entity = path[len("/api/states/"):]
             if entity not in self.states:
@@ -480,6 +485,45 @@ class PluginTests(unittest.TestCase):
         self.assertFalse(any("t" == text for text in logs))
 
 
+class LookupTests(unittest.TestCase):
+    def setUp(self):
+        self.plugin, self.sent, self.open = make_plugin()
+        self.open.states = {
+            "light.desk": state("light.desk", "on", friendly_name="Desk lamp"),
+            "sensor.door": state("sensor.door", "open"),
+            "Bad Id": state("Bad Id", "on"),
+        }
+        self.open.services = [{"domain": "light", "services": {"turn_on": {}, "toggle": {}}},
+                              {"domain": "scene", "services": {"turn_on": {}}}]
+
+    def lookup(self, param, request=1):
+        self.plugin.lookup({"type": "lookup", "request": request, "action": "entity", "param": param, "params": {}})
+        return [message for message in self.sent if message["type"] == "result"][-1]
+
+    def test_entities_and_services_are_offered_from_the_server_set_up_in_settings(self):
+        self.plugin.handle({"type": "secrets", "values": {"url": BASE + "/", "token": "secret-token"}})
+        self.assertEqual(self.lookup("entity"), {"type": "result", "request": 1, "ok": True, "values": [
+            {"value": "light.desk", "label": "Desk lamp"}, {"value": "sensor.door", "label": "sensor.door"}]})
+        self.assertEqual(self.open.requests[-1][3], "Bearer secret-token")
+        self.assertEqual([item["value"] for item in self.lookup("service", 2)["values"]],
+                         ["light.toggle", "light.turn_on", "scene.turn_on"])
+        self.assertFalse(self.lookup("url", 3)["ok"])
+
+    def test_without_a_server_the_editor_is_told_to_set_one_up(self):
+        self.plugin.handle({"type": "secrets", "values": {}})
+        answer = self.lookup("entity")
+        self.assertFalse(answer["ok"])
+        self.assertIn("Settings > Plugins", answer["error"])
+        self.assertEqual(self.open.requests, [])
+
+    def test_the_list_may_be_larger_than_one_state_but_not_unbounded(self):
+        self.plugin.handle({"type": "secrets", "values": {"url": BASE + "/", "token": "secret-token"}})
+        self.open.states = {"sensor.s%d" % index: state("sensor.s%d" % index, "x" * 3000) for index in range(600)}
+        values = self.lookup("entity")["values"]
+        self.assertEqual(len(values), plugin.MAX_SUGGESTIONS)
+        self.assertEqual(values[0]["value"], "sensor.s0")
+
+
 class ManifestTests(unittest.TestCase):
     def test_the_manifest_names_what_the_plugin_handles(self):
         with open(os.path.join(plugin.HERE, "plugin.json")) as file:
@@ -487,6 +531,10 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual([action["id"] for action in manifest["actions"]], ["entity", "service"])
         self.assertEqual([condition["id"] for condition in manifest["conditions"]], ["is_on", "state_is"])
         self.assertTrue(manifest["permissions"]["secrets_at_start"])
+        looked_up = [(item["id"], param["id"]) for item in manifest["actions"] + manifest["conditions"]
+                     for param in item["params"] if param.get("lookup")]
+        self.assertEqual(looked_up, [("entity", "entity"), ("service", "service"), ("service", "entity"),
+                                     ("is_on", "entity"), ("state_is", "entity")])
         for item in manifest["actions"] + manifest["conditions"]:
             for name in ("token", "url"):  # the address is secret too, so a shared profile cannot redirect the token
                 param = [param for param in item["params"] if param["id"] == name]

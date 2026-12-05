@@ -298,6 +298,23 @@ class KeyTests(PluginTest):
         self.assertEqual(self.fake.lists, 2)
 
 
+class LookupTests(PluginTest):
+    def test_the_editor_is_offered_every_shortcut_freshly_listed(self):
+        self.mac.names()
+        self.fake.names.append("New one")
+        self.plugin.handle({"type": "lookup", "request": 5, "action": "run", "param": "name", "params": {}})
+        self.assertEqual(self.results(), [{"type": "result", "request": 5, "ok": True, "values": [
+            {"value": "Lights off"}, {"value": "Is it dark"}, {"value": "Echo"}, {"value": "New one"}]}])
+        self.assertEqual(self.fake.lists, 2)
+
+    def test_a_list_that_fails_or_another_field_is_refused(self):
+        self.plugin.handle({"type": "lookup", "request": 6, "action": "run", "param": "input", "params": {}})
+        self.fake.answer = lambda command, input: Done(1, stderr="Error: Shortcuts is not allowed")
+        self.plugin.handle({"type": "lookup", "request": 7, "condition": "answers_yes", "param": "name", "params": {}})
+        self.assertEqual([(message["request"], message["ok"]) for message in self.results()], [(6, False), (7, False)])
+        self.assertIn("could not be listed", self.results()[1]["error"])
+
+
 class ProtocolTests(PluginTest):
     def test_ping_unknown_action_and_unknown_condition(self):
         self.plugin.handle({"type": "ping"})

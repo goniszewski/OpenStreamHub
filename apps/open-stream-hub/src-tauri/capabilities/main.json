@@ -25,6 +25,7 @@
     "allow-disable-plugin",
     "allow-set-plugin-secret",
     "allow-forget-plugin-secret",
+    "allow-plugin-lookup",
     "allow-choose-plugin-folder",
     "allow-review-plugin-install",
     "allow-install-plugin",

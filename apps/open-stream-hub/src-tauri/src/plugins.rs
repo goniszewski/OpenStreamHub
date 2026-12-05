@@ -160,6 +160,9 @@ pub struct Param {
     /// The value the editor starts with, of the parameter's type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<PluginValue>,
+    /// Text only, not secret: the editor may ask the plugin for values to offer (a `lookup` message).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lookup: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -230,6 +233,11 @@ impl Param {
         let text = self.kind == ParamType::Text;
         if (self.variables || self.secret) && !text {
             return Err(at("can take variables or be secret only as text"));
+        }
+        if self.lookup && (!text || self.secret) {
+            return Err(at(
+                "can offer looked-up values only as text that is not secret",
+            ));
         }
         if self.secret && self.default.is_some() {
             return Err(at(
@@ -670,6 +678,28 @@ pub fn check_invoke(
 }
 
 /// Checks that a fader may run `action`: its manifest says `"fader": true`. Any other control may run any action.
+/// The parameter `param` of the action or condition `named`, when the editor may ask the plugin for its values.
+pub fn lookup_param<'a>(
+    manifest: &'a Manifest,
+    kind: PluginUseKind,
+    named: &str,
+    param: &str,
+) -> Result<&'a Param, String> {
+    let noun = kind.noun();
+    let params = manifest
+        .params_of(kind, named)
+        .ok_or_else(|| format!("{} has no {noun} {named}", manifest.name))?;
+    params
+        .iter()
+        .find(|item| item.id == param && item.lookup && !item.is_secret())
+        .ok_or_else(|| {
+            format!(
+                "{} does not offer values for {param} of its {noun} {named}",
+                manifest.name
+            )
+        })
+}
+
 pub fn check_fader(manifest: &Manifest, action: &str) -> Result<(), String> {
     if manifest
         .action(action)
@@ -1378,6 +1408,39 @@ mod tests {
         serde_json::from_value::<Manifest>(value)
             .map_err(|error| error.to_string())?
             .validate()
+    }
+
+    #[test]
+    fn only_a_text_parameter_that_is_not_secret_offers_looked_up_values() {
+        with(|m| m["actions"][1]["params"][0]["lookup"] = json!(true)).unwrap();
+        let refused =
+            "action set: parameter {} can offer looked-up values only as text that is not secret";
+        for (index, id) in [(1, "token"), (2, "level"), (4, "mode")] {
+            let error =
+                with(|m| m["actions"][1]["params"][index]["lookup"] = json!(true)).unwrap_err();
+            assert_eq!(error, refused.replace("{}", id));
+        }
+        let mut lookup = manifest_json();
+        lookup["actions"][1]["params"][0]["lookup"] = json!(true);
+        let lookup: Manifest = serde_json::from_value(lookup).unwrap();
+        assert_eq!(
+            lookup_param(&lookup, PluginUseKind::Action, "set", "entity").map(|param| &param.id),
+            Ok(&"entity".to_string())
+        );
+        assert_eq!(
+            lookup_param(&lookup, PluginUseKind::Action, "set", "fade").unwrap_err(),
+            "Lights does not offer values for fade of its action set"
+        );
+        assert_eq!(
+            lookup_param(&lookup, PluginUseKind::Action, "nope", "entity").unwrap_err(),
+            "Lights has no action nope"
+        );
+        // Absent is false, and is not written back.
+        assert!(
+            !serde_json::to_string(&manifest())
+                .unwrap()
+                .contains("lookup")
+        );
     }
 
     #[test]

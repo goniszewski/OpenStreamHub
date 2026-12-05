@@ -48,6 +48,7 @@ Copying a folder in by hand still works: the folder's name must be the plugin's 
 ## When it runs
 
 - The app starts a plugin only once it is [enabled](#enabling), and only while an **executing (Live)** module run uses it, and keeps one instance for all modules. A Test run never starts a plugin; a press there only logs what would run.
+- The editor also starts it, without a Live run, to ask for suggestions for a field whose manifest says `lookup` (see [Suggestions](#suggestions)), and keeps it running a minute after the last one.
 - It stops the plugin 5 seconds after the last Live run that uses it stops, so a module that restarts (a large profile change, a replug) keeps the same plugin process. On quit, every plugin stops.
 - A plugin that exits, closes its connection, misses a ping or has not said hello 10 seconds after it started is restarted after 1, 2, 4, 8, 16, then 30 seconds. After 5 failures within 5 minutes it stays stopped until a profile that uses it is executed again.
 - Stopping sends SIGTERM to the plugin's process group, then SIGKILL after 1 second, so helpers it started stop with it.
@@ -106,6 +107,7 @@ Unknown fields are refused, so a misspelt field is an error, not silently ignore
 | `min`, `max` | Number only |
 | `choices` | Choice only, required there: 1 to 64, each with an id (action id rules) and a label. The value sent is the id |
 | `default` | The value the editor starts with, of the parameter's type. Not for a secret |
+| `lookup` | Text only, not secret, optional. With `true` the editor asks the plugin for values to suggest in this field (see [Suggestions](#suggestions)). The field still takes any text |
 | `permissions.network` | Hosts it says it connects to. Shown only |
 | `permissions.variables` | Variables it may set. Enforced: `set_variable` for any other name is refused |
 | `permissions.programs` | Whether it says it starts other programs. Shown only |
@@ -126,6 +128,7 @@ The plugin connects to `OSH_PLUGIN_SOCKET` (a Unix socket in a 0700 folder). Eac
 6. When an if / else that tests one of its conditions runs, the app sends `{"type":"check","request":9,"condition":"is_on","params":{"entity":"light.desk"},"timeout_ms":3000,"input":{…}}`, answered with the same `result` plus `"value":true` or `false` (see [Conditions](#conditions)). Request numbers are shared with invokes.
 7. For an action with `"image": true`, the app sends `appear` and `disappear`, which are not answered, and the plugin may send `set_image` and `clear_image`, answered with a `reply` (see [Key images](#key-images)).
 8. With `permissions.secrets_at_start`, the app sends `{"type":"secrets","values":{"token":"…"}}` after `welcome` and again whenever one of the plugin's secrets is set or forgotten in Settings > Plugins. It is not answered (see [Secrets](#secrets)).
+9. For a parameter with `"lookup": true`, the editor may ask for suggestions with `lookup`, answered with the same `result` plus `values` (see [Suggestions](#suggestions)).
 
 **Ignore what you do not know.** A newer app may add fields to any message, and new message types. A plugin must ignore both, never fail on them.
 
@@ -157,6 +160,19 @@ A fader can run a plugin action whose manifest says `"fader": true`. Each move i
 - **Position.** `raw` from 0 (bottom) to `maximum` (top); `raw * 100 / maximum` is the percent. Read it from every invoke: the app sends where the fader is, never a change.
 - **Pace.** A fader moves in many small steps. When the module falls behind, moves are merged and only the latest position is sent, so do not count on hearing every one. Answer each invoke once; a plugin that is still busy with an earlier move may answer the older ones at once and act on the newest.
 - **What the app checks.** A fader's invoke of an action without `"fader": true` fails before the plugin hears it, with an error in the activity log, as when the plugin was updated to a version that dropped it.
+
+## Suggestions
+
+A text parameter with `"lookup": true` gets suggestions in the editor: when the user first clicks into the field, the app asks the plugin, and the field offers what it answers as a list to pick from while still taking any text.
+
+```json
+{"type":"lookup","request":14,"action":"run","param":"name","params":{"wait":true},"timeout_ms":5000}
+{"type":"result","request":14,"ok":true,"values":[{"value":"Lights off","label":"Lights off"},{"value":"light.desk","label":"Desk lamp"}]}
+```
+
+- **When.** A lookup comes from the editor, not from a press, so the app starts the plugin for it if no Live run uses it (it must be enabled), and keeps it running for a minute after the last lookup. It asks again when the user asks for a refresh, or when another field of the same action changes.
+- **Fields.** `action` (or `condition`) and `param` name the field. `params` are the action's other parameters as the editor holds them: variables **not** filled in and **no secrets**. A plugin that needs a secret to look things up should ask for `permissions.secrets_at_start`: the `secrets` message may arrive just after the first lookup, so wait for it a moment.
+- **Answer.** `values` lists up to 500 entries, each with a `value` (what goes in the field: one line, up to 2048 bytes) and an optional `label` (shown beside it, up to 128 bytes). Others are dropped. A failure (`"ok":false,"error":"…"`) is shown under the field. The editor waits 5 seconds for the answer, after up to 10 seconds for the plugin to start.
 
 ## Conditions
 

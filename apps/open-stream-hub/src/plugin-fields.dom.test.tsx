@@ -50,6 +50,54 @@ describe('plugin action fields in the DOM', () => {
     expect(view.container.textContent).toContain('Dimmer: Toggle does not follow a fader');
   });
 
+  it('suggests the values a plugin offers for a lookup field, asked once on focus and again when the other fields change', async () => {
+    const looking: PluginListing = { ...listing, plugins: listing.plugins.map(plugin => plugin.manifest ? {
+      ...plugin, manifest: { ...lights, actions: lights.actions.map(action => ({ ...action, params: action.params?.map(param => param.id === 'entity' ? { ...param, lookup: true } : param) })) },
+    } : plugin) };
+    const calls: [string, unknown][] = [];
+    let answer: (values: unknown) => void = () => {};
+    let refuse: (error: string) => void = () => {};
+    const invoke = ((command: string, args?: unknown) => {
+      calls.push([command, args]);
+      return new Promise((resolve, reject) => { answer = resolve; refuse = reject; });
+    }) as Invoke;
+    view = render(<Harness initial={{ type: 'plugin', plugin: 'com.example.lights', min_version: '1.2.0', action: 'set', params: { entity: 'light.d', mode: 'warm' } }}
+      seen={[]} plugins={looking} invoke={invoke} />);
+    const entity = view.$<HTMLInputElement>('#plugin-param-entity');
+    expect(entity.getAttribute('list')).toBe('plugin-param-entity-values');
+    expect(calls).toEqual([]);
+    act(() => { entity.focus(); });
+    act(() => { entity.blur(); entity.focus(); });
+    // Asked once, with the other fields but not the one being filled in.
+    expect(calls).toEqual([['plugin_lookup', { plugin: 'com.example.lights', kind: 'action', target: 'set', param: 'entity', params: { mode: 'warm' } }]]);
+    expect(view.container.textContent).toContain('Asking Lights for suggestions');
+    await act(async () => { answer([{ value: 'light.desk', label: 'Desk lamp' }, { value: 'light.hall', label: 'light.hall' }]); await Promise.resolve(); });
+    const options = view.$$<HTMLOptionElement>('#plugin-param-entity-values option');
+    expect(options.map(option => [option.value, option.textContent])).toEqual([['light.desk', 'Desk lamp'], ['light.hall', '']]);
+    expect(view.container.textContent).toContain('2 suggestions from Lights');
+
+    // Another field changes what the plugin may offer: the next focus asks again.
+    choose(view, 'plugin-param-mode', 'cold');
+    expect(view.$$('#plugin-param-entity-values option')).toHaveLength(0);
+    act(() => { entity.blur(); entity.focus(); });
+    expect(calls.at(-1)).toEqual(['plugin_lookup', { plugin: 'com.example.lights', kind: 'action', target: 'set', param: 'entity', params: { mode: 'cold' } }]);
+    await act(async () => { refuse('Home is offline'); await Promise.resolve(); await Promise.resolve(); });
+    expect(view.container.textContent).toContain('No suggestions from Lights: Home is offline');
+    const again = view.$$<HTMLButtonElement>('button').find(button => button.textContent === 'Refresh suggestions')!;
+    view.click(again);
+    expect(calls).toHaveLength(3);
+    // Typing is never held up: the field stays a plain text field.
+    type(entity, 'light.kitchen');
+    expect(entity.value).toBe('light.kitchen');
+  });
+
+  it('gives a text field without lookup no suggestions', () => {
+    view = render(<Harness initial={{ type: 'plugin', plugin: 'com.example.lights', min_version: '1.2.0', action: 'set', params: { entity: 'a' } }}
+      seen={[]} invoke={(async () => []) as Invoke} />);
+    expect(view.$('#plugin-param-entity').getAttribute('list')).toBeNull();
+    expect(view.container.textContent).not.toContain('suggestions');
+  });
+
   it('takes the first installed plugin for a fresh pick and generates the form from its manifest', () => {
     const seen: BindingAction[] = [];
     view = render(<Harness initial={{ type: 'plugin', plugin: '', min_version: '1.0.0', action: '' }} seen={seen} />);

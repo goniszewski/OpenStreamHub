@@ -47,8 +47,15 @@ describe('beat machine', () => {
 
   it('lists the steps due in the lookahead window, an eighth note apart', () => {
     expect(stepSeconds(120)).toBe(0.25);
-    expect(due(1, 1.6, 0.25)).toEqual({ times: [1, 1.25, 1.5], next: 1.75 });
-    expect(due(2, 1.9, 0.25)).toEqual({ times: [], next: 2 });
+    expect(due(1, 1.6, 0.25)).toEqual({ times: [1, 1.25, 1.5], next: 1.75, skipped: 0 });
+    expect(due(2, 1.9, 0.25)).toEqual({ times: [], next: 2, skipped: 0 });
+  });
+
+  it('skips the steps missed while timers were slowed, instead of playing them all at once', () => {
+    // Next was due at 1, but the clock is at 3: 8 steps of 0.25 s are gone; the beat resumes on the grid at 3.
+    expect(due(1, 3.2, 0.25, 3)).toEqual({ times: [3], next: 3.25, skipped: 8 });
+    // A step only just late still plays.
+    expect(due(1, 1.2, 0.25, 1.03)).toEqual({ times: [1], next: 1.25, skipped: 0 });
   });
 
   it('knows which drums sound on a step', () => {

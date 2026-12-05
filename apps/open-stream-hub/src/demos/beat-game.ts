@@ -94,15 +94,22 @@ export const at = (beat: Beat, step: number): Beat => beat.step === step ? beat 
 export const stepSeconds = (tempo: number): number => 30 / tempo;
 
 // The steps due between `next` and `until` (seconds on the audio clock), each `length` apart: what a lookahead
-// scheduler queues on each tick. Returns their times and the time of the step after them.
-export function due(next: number, until: number, length: number): { times: number[]; next: number } {
-  const times: number[] = [];
+// scheduler queues on each tick. Returns their times and the time of the step after them. Steps already more than
+// `late` behind `now` are skipped and counted, not played: after the window was in the background, when the browser
+// slows timers, the beat picks up where it should be instead of playing every missed step at once.
+export function due(next: number, until: number, length: number, now = -Infinity, late = 0.05): { times: number[]; next: number; skipped: number } {
   let time = next;
+  let skipped = 0;
+  if (time < now - late) {
+    skipped = Math.ceil((now - late - time) / length);
+    time += skipped * length;
+  }
+  const times: number[] = [];
   while (time < until && times.length < 64) {
     times.push(time);
     time += length;
   }
-  return { times, next: time };
+  return { times, next: time, skipped };
 }
 
 // The tracks that sound on a step.

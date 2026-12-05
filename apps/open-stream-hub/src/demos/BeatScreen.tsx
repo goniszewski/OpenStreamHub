@@ -66,7 +66,8 @@ export function BeatScreen({ runtime, pathHex, turns, onEnd }: { runtime: DemoRu
     const drumKit = kit.current;
     if (!running || !drumKit) return;
     const beatNow = current.current;
-    const { times, next } = due(running.next, drumKit.now + lookaheadSeconds, stepSeconds(beatNow.tempo));
+    const { times, next, skipped } = due(running.next, drumKit.now + lookaheadSeconds, stepSeconds(beatNow.tempo), drumKit.now);
+    running.step = (running.step + skipped) % stepCount;
     for (const time of times) {
       const step = running.step;
       running.step = (step + 1) % stepCount;
@@ -95,6 +96,12 @@ export function BeatScreen({ runtime, pathHex, turns, onEnd }: { runtime: DemoRu
     void drumKit.resume().catch(() => {}).then(() => setSoundBlocked(!drumKit.running));
     clock.current = { interval: setInterval(tick, tickMs), next: drumKit.now + 0.05, step: 0 };
     tick();
+  };
+
+  // A click here is one the browser counts, so the kit may start now; the beat keeps playing.
+  const turnOnSound = () => {
+    const drumKit = drums();
+    void drumKit.resume().catch(() => {}).then(() => setSoundBlocked(!drumKit.running));
   };
 
   const onKey = (key: number) => {
@@ -148,7 +155,8 @@ export function BeatScreen({ runtime, pathHex, turns, onEnd }: { runtime: DemoRu
     {!ready && <p className="fine-print" role="status">{t('demos.starting')}</p>}
     <p role="status" className="demo-status">{t(beat.playing ? 'demos.beat.playing' : 'demos.beat.stopped', { tempo: beat.tempo })}</p>
     <DemoKeys images={beatTiles(beat).map(tile => tilePng(tile))} label={key => t('demos.key', { number: key + 1 })} onPress={ready ? onKey : undefined} />
-    {soundBlocked && <p className="fine-print" role="alert">{t('demos.beat.soundBlocked')}</p>}
+    {soundBlocked && <p className="fine-print" role="alert">{t('demos.beat.soundBlocked')}{' '}
+      <button type="button" className="button compact" onClick={turnOnSound}>{t('demos.beat.soundOn')}</button></p>}
     {turns && turnsJoined && <p className="fine-print">{t(turnsText, { module: t(turns.name) })}</p>}
     {turns && turnNotice && <p className="fine-print" role="alert">{t(turnNotice.key, { module: t(turns.name), error: 'error' in turnNotice ? turnNotice.error : '' })}</p>}
     <div className="demo-actions">

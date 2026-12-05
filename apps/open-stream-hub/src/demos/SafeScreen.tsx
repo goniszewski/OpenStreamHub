@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n-react';
 import { DemoKeys } from './DemoKeys';
 import { tilePng } from './key-tile';
+import { safeDialPng } from './safe-dial';
 import { enter, keepSafeBest, keys, newSafe, press, readSafeBest, reset, safeTiles, turn, turnStep, wrongMs } from './safe-game';
 import type { Safe } from './safe-game';
 import type { Tile } from './tictactoe-game';
@@ -32,6 +33,26 @@ export function SafeScreen({ runtime, pathHex, turns, onEnd }: { runtime: DemoRu
   const wrongTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<Tile[] | null>(null);
   const drawing = useRef(false);
+  // The dial module, once it joined as drawn, and its newest face waiting to be drawn (the dial takes a picture
+  // about every 150 ms, so a fast turn skips faces rather than queueing them).
+  const dial = useRef<DemoRuntime | null>(null);
+  const dialPending = useRef<Safe | null>(null);
+  const dialDrawing = useRef(false);
+
+  const drawDial = (next: Safe) => {
+    const on = dial.current;
+    if (!on) return;
+    dialPending.current = next;
+    if (dialDrawing.current) return;
+    dialDrawing.current = true;
+    const loop = () => {
+      const latest = dialPending.current;
+      dialPending.current = null;
+      if (!latest || dial.current !== on) { dialDrawing.current = false; return; }
+      void on.renderDial(safeDialPng(latest)).catch(() => {}).then(loop);
+    };
+    loop();
+  };
 
   const draw = (next: Tile[]) => {
     pending.current = next;
@@ -52,6 +73,7 @@ export function SafeScreen({ runtime, pathHex, turns, onEnd }: { runtime: DemoRu
     current.current = next;
     setSafe(next);
     draw(safeTiles(next));
+    drawDial(next);
     if (startedAt.current === null && !next.open) startedAt.current = performance.now();
     if (next.wrong !== null && before.wrong === null) {
       wrongTimer.current = setTimeout(() => { wrongTimer.current = null; if (current.current === next) apply(reset(next)); }, wrongMs);
@@ -85,12 +107,17 @@ export function SafeScreen({ runtime, pathHex, turns, onEnd }: { runtime: DemoRu
         setReady(true);
         draw(safeTiles(current.current));
         if (!second || !turns) return;
-        // The dial takes input only in software mode, so it is started as drawn (its screen goes dark meanwhile);
-        // knobs and rollers have no software mode.
+        // The dial takes input only in software mode, so it is started as drawn and shows the lock's face; knobs and
+        // rollers have no software mode.
         second.start(turns.pathHex, () => { if (live) apply(enter(current.current)); }, end => {
           if (live && end.reason !== 'user') { setTurnsJoined(false); setTurnNotice({ key: 'demos.safe.turnsStopped' }); }
         }, (control, gesture) => { if (live) onTurn(control, gesture); }, turns.module === 'm131e').then(
-          () => { if (live) setTurnsJoined(true); },
+          () => {
+            if (!live) return;
+            setTurnsJoined(true);
+            // The dial joined in software mode: its screen shows the lock.
+            if (turns.module === 'm131e') { dial.current = second; drawDial(current.current); }
+          },
           reason => { if (live) setTurnNotice({ key: 'demos.safe.turnsFailed', error: reason instanceof Error ? reason.message : String(reason) }); },
         );
       },
@@ -108,6 +135,7 @@ export function SafeScreen({ runtime, pathHex, turns, onEnd }: { runtime: DemoRu
     window.addEventListener('keydown', onKeyboard);
     return () => {
       live = false;
+      dial.current = null;
       if (wrongTimer.current) clearTimeout(wrongTimer.current);
       window.removeEventListener('keydown', onKeyboard);
       void second?.end('user');

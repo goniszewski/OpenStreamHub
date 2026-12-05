@@ -51,6 +51,7 @@
     "allow-demo-speed-pass",
     "allow-demo-speed-cancel",
     "allow-demo-key-image",
+    "allow-demo-dial-image",
     "allow-list-base-modules",
     "allow-reset-dial-lighting",
     "allow-start-service",

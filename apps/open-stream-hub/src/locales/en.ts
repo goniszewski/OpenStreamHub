@@ -500,7 +500,7 @@ export const en = {
   'demos.safe.turnsJoined': 'The {module} turns the lock; its press enters the number.',
   'demos.safe.turnsFailed': 'The {module} could not join ({error}). Turn the lock with the keys.',
   'demos.safe.turnsStopped': 'The {module} stopped answering. Turn the lock with the keys.',
-  'demos.safe.hint': 'The keys in the middle row turn the lock by 1 or 5; on the Mac, the arrow keys turn it (with Shift, by 5) and Return enters. While the dial joins in, its screen stays dark. Exit with the Exit button or Esc; your profile starts again when the demo ends.',
+  'demos.safe.hint': 'The keys in the middle row turn the lock by 1 or 5; on the Mac, the arrow keys turn it (with Shift, by 5) and Return enters. When the dial joins in, its screen shows the lock: the number under the pointer, and the numbers found so far. Exit with the Exit button or Esc; your profile starts again when the demo ends.',
   'demos.beat.name': 'Beat machine',
   'demos.beat.description': 'A drum machine on the keys: kick, snare and hi-hat over eight steps, played by the Mac.',
   'demos.beat.uses': 'The {module} joins in while it plays.',

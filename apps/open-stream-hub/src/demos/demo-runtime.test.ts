@@ -82,6 +82,19 @@ describe('DemoRuntime', () => {
     expect(calls.at(-1)!.args).toMatchObject({ serviceId: 'service:ab' });
   });
 
+  it('draws a picture on the dial only when it changed, and only while running', async () => {
+    const { runtime, calls, begin } = setup();
+    await runtime.renderDial('face');
+    await begin();
+    await runtime.renderDial('face');
+    await runtime.renderDial('face');
+    await runtime.renderDial(null);
+    await runtime.renderDial('next');
+    const drawn = calls.filter(call => call.command === 'demo_dial_image').map(call => call.args!.imageBase64);
+    expect(drawn).toEqual(['face', 'next']);
+    expect(calls.at(-1)!.args).toEqual({ serviceId: 'service:ab', imageBase64: 'next' });
+  });
+
   it('hands the module back when it ends, and tells the demo why', async () => {
     const { runtime, commands, ends, handlers, begin } = setup();
     await begin();

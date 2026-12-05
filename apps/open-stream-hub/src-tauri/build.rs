@@ -44,6 +44,7 @@ fn main() {
             "demo_speed_pass",
             "demo_speed_cancel",
             "demo_key_image",
+            "demo_dial_image",
             "list_base_modules",
             "reset_dial_lighting",
             "start_service",

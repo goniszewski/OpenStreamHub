@@ -37,11 +37,13 @@ on run argv
 		tell application "System Events"
 			set priorApp to bundle identifier of first application process whose frontmost is true
 		end tell
-		tell application id "com.microsoft.teams2" to activate
+		-- Named through a variable, so the script compiles (and Zoom and the volume work) on a Mac without Teams.
+		set teamsId to "com.microsoft.teams2"
+		tell application id teamsId to activate
 		delay 0.25
 		tell application "System Events" to keystroke (item 2 of argv) using {command down, shift down}
 		delay 0.1
-		if priorApp is not "com.microsoft.teams2" then
+		if priorApp is not teamsId then
 			try
 				tell application id priorApp to activate
 			end try

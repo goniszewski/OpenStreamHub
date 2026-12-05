@@ -14,8 +14,9 @@ export interface PluginParam {
   min?: number; max?: number; choices?: PluginChoice[]; default?: PluginValue;
 }
 // events: the plugin hears the other input on controls bound to this action. image: it draws the keys whose first
-// binding runs this action, while a Live run uses them, and hears when they are on screen.
-export interface PluginManifestAction { id: string; label: string; params?: PluginParam[]; events?: boolean; image?: boolean }
+// binding runs this action, while a Live run uses them, and hears when they are on screen. fader: a fader may run it, with
+// each move, and the plugin hears the fader's position in the input.
+export interface PluginManifestAction { id: string; label: string; params?: PluginParam[]; events?: boolean; image?: boolean; fader?: boolean }
 // A check an if / else can ask the plugin when pressed: params exactly as an action's, no events.
 export interface PluginManifestCondition { id: string; label: string; params?: PluginParam[] }
 // A manifest has actions, conditions or both, so either list may be absent or empty.

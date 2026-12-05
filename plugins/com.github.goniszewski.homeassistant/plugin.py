@@ -280,6 +280,55 @@ def turn_service(entity, direction, step, state):
     return None
 
 
+def level_needs_state(entity):
+    return domain_of(entity) in ("input_number", "climate")
+
+
+def level_service(entity, percent, state):
+    """What a fader at `percent` (0 to 100) does: (service, data), or None when a fader does nothing for it."""
+    domain = domain_of(entity)
+    data = {"entity_id": entity}
+    attributes = (state or {}).get("attributes") or {}
+    if domain == "light":
+        if percent <= 0:
+            return "light.turn_off", data
+        data["brightness_pct"] = percent
+        return "light.turn_on", data
+    if domain == "media_player":
+        data["volume_level"] = round(percent / 100.0, 2)
+        return "media_player.volume_set", data
+    if domain == "cover":
+        data["position"] = percent
+        return "cover.set_cover_position", data
+    if domain == "fan":
+        data["percentage"] = percent
+        return "fan.set_percentage", data
+    if domain in ("input_number", "climate"):
+        low_name, high_name = ("min", "max") if domain == "input_number" else ("min_temp", "max_temp")
+        low, high = number(attributes.get(low_name)), number(attributes.get(high_name))
+        if low is None or high is None or high < low:
+            return None
+        step = number(attributes.get("step" if domain == "input_number" else "target_temp_step")) or \
+            (1 if domain == "input_number" else 0.5)
+        value = low + (high - low) * percent / 100.0
+        value = clamp(low + round((value - low) / step) * step, low, high)
+        if domain == "input_number":
+            data["value"] = round(value, 6)
+            return "input_number.set_value", data
+        data["temperature"] = round(value, 1)
+        return "climate.set_temperature", data
+    return None
+
+
+def percent_of(input):
+    """A fader's position in the input, as a whole percent, or None."""
+    position = input.get("position") if isinstance(input.get("position"), dict) else {}
+    raw, maximum = number(position.get("raw")), number(position.get("maximum"))
+    if input.get("gesture") != "position_changed" or raw is None or not maximum or maximum <= 0:
+        return None
+    return int(clamp(round(raw * 100.0 / maximum), 0, 100))
+
+
 def is_on(state):
     return state.get("state") in ON_STATES
 
@@ -556,7 +605,11 @@ class Plugin:
                 entity = entity_of(params)
                 input = message.get("input") if isinstance(message.get("input"), dict) else {}
                 direction = direction_of(input.get("gesture"))
-                if direction:
+                percent = percent_of(input)
+                if percent is not None:
+                    self.queue({"kind": "level", "base": base, "entity": entity, "percent": percent,
+                                "request": request})
+                elif direction:
                     self.queue({"kind": "turn", "base": base, "entity": entity, "direction": direction,
                                 "step": step_of(params), "request": request})
                 else:
@@ -674,6 +727,11 @@ class Plugin:
                     dropped += 1
                     continue
                 break
+            # A fader moved again before Home Assistant was told: only where it is now matters.
+            while item["kind"] == "level" and self.work and self.work[0]["kind"] == "level" and \
+                    (self.work[0]["base"], self.work[0]["entity"]) == (item["base"], item["entity"]):
+                self.result(item["request"])
+                item = self.work.popleft()
             if item["kind"] == "turn":
                 while self.work:
                     following = self.work[0]
@@ -720,6 +778,13 @@ class Plugin:
         turn = item.get("direction", 0) if item["kind"] == "turn" else 0
         if item["kind"] == "turn" and turn == 0:
             return None  # turns that cancel out
+        if item["kind"] == "level":
+            state = self.server.state(base, token, entity) if level_needs_state(entity) else None
+            planned = level_service(entity, item["percent"], state)
+            if planned is None:
+                raise HomeAssistantError("a fader cannot set %s" % entity)
+            self.server.call(base, token, planned[0], planned[1])
+            return None
         state = self.server.state(base, token, entity) if needs_state(entity, turn) else None
         if item["kind"] == "turn":
             planned = turn_service(entity, turn, item["step"], state)

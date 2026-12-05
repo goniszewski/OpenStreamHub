@@ -157,6 +157,27 @@ class PlanTests(unittest.TestCase):
         self.assertIsNone(plugin.turn_service("switch.fan", 1, 10, None))
 
 
+    def test_a_fader_sets_a_level_for_each_kind_of_entity(self):
+        self.assertEqual(plugin.level_service("light.desk", 40, None),
+                         ("light.turn_on", {"entity_id": "light.desk", "brightness_pct": 40}))
+        self.assertEqual(plugin.level_service("light.desk", 0, None), ("light.turn_off", {"entity_id": "light.desk"}))
+        self.assertEqual(plugin.level_service("media_player.tv", 37, None)[1]["volume_level"], 0.37)
+        self.assertEqual(plugin.level_service("cover.blind", 70, None),
+                         ("cover.set_cover_position", {"entity_id": "cover.blind", "position": 70}))
+        self.assertEqual(plugin.level_service("fan.ceiling", 55, None)[0], "fan.set_percentage")
+        number_state = state("input_number.level", "3", min=0, max=10, step=0.5)
+        self.assertEqual(plugin.level_service("input_number.level", 33, number_state)[1]["value"], 3.5)
+        thermostat = state("climate.home", "heat", min_temp=16, max_temp=26, target_temp_step=0.5)
+        self.assertEqual(plugin.level_service("climate.home", 50, thermostat)[1]["temperature"], 21.0)
+        self.assertIsNone(plugin.level_service("input_number.level", 50, state("input_number.level", "1")))
+        self.assertIsNone(plugin.level_service("switch.fan", 50, None))
+
+    def test_the_position_is_read_as_a_whole_percent(self):
+        fader = {"gesture": "position_changed", "position": {"raw": 63, "maximum": 127}}
+        self.assertEqual(plugin.percent_of(fader), 50)
+        self.assertIsNone(plugin.percent_of({"gesture": "pressed"}))
+        self.assertIsNone(plugin.percent_of(dict(fader, position={"raw": 3, "maximum": 0})))
+
 class FaceTests(unittest.TestCase):
     def test_a_lit_light_shows_its_colour_and_brightness(self):
         face = plugin.face_of("light.desk", state("light.desk", "on", friendly_name="Desk", brightness=128,
@@ -252,6 +273,28 @@ class PluginTests(unittest.TestCase):
         drain(self.plugin)
         self.assertEqual(self.open.calls(), [("/api/services/light/turn_on",
                                               {"entity_id": "light.desk", "brightness_step_pct": -5})])
+
+    def test_a_fader_sets_the_brightness_and_only_its_latest_position_is_sent(self):
+        def moved(request, raw):
+            self.plugin.handle({"type": "invoke", "request": request, "action": "entity", "params": PARAMS,
+                                "input": {"gesture": "position_changed", "control": {"module": "m005s", "index": 1},
+                                          "position": {"raw": raw, "maximum": 100}}})
+        moved(5, 20)
+        moved(6, 45)
+        moved(7, 80)
+        drain(self.plugin)
+        self.assertEqual(self.open.calls(), [("/api/services/light/turn_on",
+                                              {"entity_id": "light.desk", "brightness_pct": 80})])
+        self.assertEqual([(result["request"], result["ok"]) for result in self.results()],
+                         [(5, True), (6, True), (7, True)])
+
+    def test_a_fader_on_an_entity_it_cannot_set_fails_the_move(self):
+        self.plugin.handle({"type": "invoke", "request": 8, "action": "entity",
+                            "params": dict(PARAMS, entity="switch.fan"),
+                            "input": {"gesture": "position_changed", "control": {"module": "m005s", "index": 0},
+                                      "position": {"raw": 50, "maximum": 100}}})
+        drain(self.plugin)
+        self.assertIn("a fader cannot set switch.fan", self.results()[0]["error"])
 
     def test_input_events_wait_for_the_token_then_merge_turns(self):
         params = {"entity": "light.desk", "url": BASE}  # events carry no secrets

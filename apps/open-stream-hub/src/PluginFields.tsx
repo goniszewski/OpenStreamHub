@@ -5,7 +5,7 @@ import { SelectField } from './controls';
 import { useT } from './i18n-react';
 import { pluginIssue } from './action-model';
 import { isSecretParam, pluginActionIssues, pluginDrawsKey, withPluginParam, pluginActionWith, pluginParamIssue, pluginSecretSet, resolvePluginAction, usablePlugins } from './plugins-model';
-import type { PluginParam } from './plugins-model';
+import type { PluginManifest, PluginParam } from './plugins-model';
 import { usePlugins } from './plugins-context';
 import { useVariables } from './variables-context';
 import type { Invoke } from './profile-session';
@@ -14,20 +14,27 @@ import type { Invoke } from './profile-session';
 // parameter types generate. No plugin-supplied HTML. A plugin that is missing, unusable or too old is said inline and
 // the key keeps its settings, so installing or updating the plugin makes it work again. A secret parameter has no
 // input: its value is in the Keychain, set in Settings > Plugins.
-export function PluginFields({ prefix, action, onChange, invoke, hint }: {
-  prefix: string; action: PluginAction; onChange(action: StepAction, field?: string): void; invoke?: Invoke;
+export function PluginFields({ prefix, action, fader = false, onChange, invoke, hint }: {
+  prefix: string; action: PluginAction; fader?: boolean; onChange(action: StepAction, field?: string): void; invoke?: Invoke;
   hint: (summary: string, more: string) => React.ReactNode;
 }) {
   const t = useT();
   const id = (name: string) => `${prefix}${name}`;
   const { listing, error, refresh } = usePlugins();
-  const installed = usablePlugins(listing);
+  // On a fader, only the plugins and actions that say they follow one.
+  const offered = (manifest: PluginManifest) => (manifest.actions ?? []).filter(item => !fader || item.fader);
+  const installed = usablePlugins(listing).filter(manifest => offered(manifest).length > 0);
   const resolved = resolvePluginAction(listing, action);
+  const pick = (manifest: PluginManifest) => pluginActionWith(manifest, offered(manifest)[0]?.id ?? '');
   // A fresh pick has no plugin yet: take the first installed one, so the form shows at once.
   const first = installed[0];
   useEffect(() => {
-    if (action.plugin === '' && first) onChange(pluginActionWith(first, ''), 'plugin-id');
+    if (action.plugin === '' && first) onChange(pick(first), 'plugin-id');
+  // pick reads only `fader`, which a key keeps.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [action.plugin, first, onChange]);
+  const faderProblem = fader && resolved.declared && !resolved.declared.fader && resolved.manifest
+    ? t('actions.plugin.notFader', { plugin: resolved.manifest.name, action: resolved.declared.label }) : null;
 
   const openFolder = invoke ? () => { void invoke('open_plugins_folder').catch(() => {}); } : undefined;
   const folderNote = <p className="fine-print">
@@ -45,7 +52,7 @@ export function PluginFields({ prefix, action, onChange, invoke, hint }: {
         aria-describedby={resolved.problem ? id('plugin-problem') : undefined}
         onChange={event => {
           const manifest = installed.find(item => item.id === event.target.value);
-          if (manifest) onChange(pluginActionWith(manifest, ''), 'plugin-id');
+          if (manifest) onChange(pick(manifest), 'plugin-id');
         }}>
         {installed.map(manifest => <option key={manifest.id} value={manifest.id}>{`${manifest.name} ${manifest.version}`}</option>)}
         {action.plugin !== '' && !installed.some(manifest => manifest.id === action.plugin) &&
@@ -55,11 +62,13 @@ export function PluginFields({ prefix, action, onChange, invoke, hint }: {
       <label className="spaced-label" htmlFor={id('plugin-action')}>{t('actions.plugin.action')}</label>
       <SelectField id={id('plugin-action')} value={action.action}
         onChange={event => onChange(pluginActionWith(resolved.manifest!, String(event.target.value), action), 'plugin-action')}>
-        {(resolved.manifest.actions ?? []).map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
-        {!resolved.declared && <option value={action.action}>{t('actions.plugin.missingOption', { id: action.action })}</option>}
+        {offered(resolved.manifest).map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+        {(!resolved.declared || (fader && !resolved.declared.fader)) && <option value={action.action}>{resolved.declared?.label ?? t('actions.plugin.missingOption', { id: action.action })}</option>}
       </SelectField>
     </>}
     {resolved.problem && <p id={id('plugin-problem')} className="field-error" role="alert">{resolved.problem}</p>}
+    {!resolved.problem && faderProblem && <p className="field-error" role="alert">{faderProblem}</p>}
+    {fader && <p className="fine-print">{t('actions.plugin.faderNote')}</p>}
     {!resolved.problem && shapeIssue && <p className="field-error" role="alert">{shapeIssue}</p>}
     {resolved.declared && <PluginParamsForm id={id} use={action} useKey={`${action.plugin}:${action.action}`} params={resolved.declared.params}
       invoke={invoke} onChange={(next, field) => onChange(next, field)} />}

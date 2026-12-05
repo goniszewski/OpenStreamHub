@@ -118,6 +118,9 @@ pub struct ManifestAction {
     /// The plugin draws the keys whose first binding runs this action, and hears when they are on screen.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image: bool,
+    /// A fader may run this action: each move invokes it, with the fader's position in the input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fader: bool,
 }
 
 /// A check a plugin offers: its id, label and parameters follow the action rules; it takes no events.
@@ -664,6 +667,21 @@ pub fn check_invoke(
     variables: &[String],
 ) -> Result<(), String> {
     check_params(manifest, kind, id, params, variables, true)
+}
+
+/// Checks that a fader may run `action`: its manifest says `"fader": true`. Any other control may run any action.
+pub fn check_fader(manifest: &Manifest, action: &str) -> Result<(), String> {
+    if manifest
+        .action(action)
+        .is_some_and(|declared| declared.fader)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} cannot follow a fader: its action {action} does not say it takes a fader's position",
+            manifest.name
+        ))
+    }
 }
 
 /// Checks a `plugin_event` record against the manifest, as [`check_invoke`] does a press, except that required

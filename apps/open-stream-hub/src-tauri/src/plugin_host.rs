@@ -2474,6 +2474,9 @@ impl PluginHost {
             // the current one.
             plugins::refuse_profile_secrets(manifest, kind, named, given)?;
             plugins::check_invoke(manifest, kind, named, &params, &variables)?;
+            if kind == PluginUseKind::Action && record["input"]["control"]["module"] == "m005s" {
+                plugins::check_fader(manifest, named)?;
+            }
             // The service checked the profile's own text; with the secrets filled in, the whole map must still fit the
             // same limits. The SDK's errors name parameters, never values.
             PluginUse {
@@ -2654,6 +2657,7 @@ mod tests {
                     { "id": "name", "label": "Name", "type": "text", "variables": true },
                     { "id": "pin", "label": "PIN", "type": "text", "secret": true, "required": true }
                 ] },
+                { "id": "level", "label": "Level", "fader": true },
                 { "id": "bulk", "label": "Bulk", "params": [
                     { "id": "s1", "label": "S1", "type": "text", "secret": true },
                     { "id": "s2", "label": "S2", "type": "text", "secret": true },
@@ -2853,6 +2857,39 @@ mod tests {
             "an invoke answered with a value"
         );
         answer.map(drop)
+    }
+
+    #[test]
+    fn a_fader_runs_only_an_action_that_says_it_follows_one_and_its_position_reaches_the_plugin() {
+        let rig = rig(&["/bin/sleep", "30"]);
+        let host = &rig.host;
+        host.set_usage("m1", used());
+        let (mut plugin, _) = Plugin::hello(host, &host.token(ID));
+        let fader = json!({"gesture":"position_changed","control":{"module":"m005s","index":2},
+            "position":{"raw":40,"maximum":100}});
+        let moved = |action: &str, params: Value| {
+            let (sender, receiver) = mpsc::channel();
+            host.invoke(
+                "m1",
+                &json!({"type":"plugin_invoke","request":1,"plugin":ID,"min_version":"1.0.0",
+                    "action":action,"params":params,"timeout_ms":5000,"input":fader}),
+                Box::new(move |result| {
+                    let _ = sender.send(result);
+                }),
+            );
+            receiver
+        };
+        let refused = moved("set", json!({"entity":"a"}));
+        assert_eq!(
+            answer(&refused).unwrap_err(),
+            "Lights cannot follow a fader: its action set does not say it takes a fader's position"
+        );
+        let followed = moved("level", json!({}));
+        let message = plugin.receive_message();
+        assert_eq!(message["action"], "level", "{message}");
+        assert_eq!(message["input"], fader);
+        plugin.send(json!({"type":"result","request":message["request"],"ok":true}));
+        assert_eq!(answer(&followed), Ok(()));
     }
 
     #[test]

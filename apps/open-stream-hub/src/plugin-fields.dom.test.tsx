@@ -15,11 +15,11 @@ import { lights, listing } from './plugins-test-data';
 let view: Rendered | null = null;
 afterEach(() => { view?.unmount(); view = null; });
 
-function Harness({ initial, seen, plugins = listing, invoke }: { initial: BindingAction; seen: BindingAction[]; plugins?: PluginListing | null; invoke?: Invoke }) {
+function Harness({ initial, seen, plugins = listing, invoke, fader = false }: { initial: BindingAction; seen: BindingAction[]; plugins?: PluginListing | null; invoke?: Invoke; fader?: boolean }) {
   const [action, setAction] = useState<BindingAction | null>(initial);
   return <VariablesContext.Provider value={[{ name: 'room', value: 'desk' }]}>
     <PluginsContext.Provider value={{ listing: plugins, error: null, refresh: () => {} }}>
-      <ActionFields action={action} fader={false} selectorKey="m4315:root:0:pressed:" invoke={invoke} onChange={next => { if (next) seen.push(next); setAction(next); }} />
+      <ActionFields action={action} fader={fader} selectorKey={fader ? 'm005s:0:position_changed:' : 'm4315:root:0:pressed:'} invoke={invoke} onChange={next => { if (next) seen.push(next); setAction(next); }} />
     </PluginsContext.Provider>
   </VariablesContext.Provider>;
 }
@@ -37,6 +37,19 @@ const choose = (view: Rendered, select: string, value: string) => {
 };
 
 describe('plugin action fields in the DOM', () => {
+  it('offers a fader only the plugins and actions that follow one, and says so of one that does not', () => {
+    const dimmer = { ...lights, id: 'com.example.dimmer', name: 'Dimmer', actions: [{ id: 'toggle', label: 'Toggle' }, { id: 'level', label: 'Level', fader: true }] };
+    const plugins: PluginListing = { ...listing, plugins: [...listing.plugins, { folder: 'com.example.dimmer', manifest: dimmer, fingerprint: 'f2', approval: 'enabled', secrets: [] }] };
+    const seen: BindingAction[] = [];
+    view = render(<Harness fader plugins={plugins} initial={{ type: 'plugin', plugin: '', min_version: '1.0.0', action: '' }} seen={seen} />);
+    // Lights has no fader action, so the fresh pick is Dimmer's fader action.
+    expect(seen.at(-1)).toEqual({ type: 'plugin', plugin: 'com.example.dimmer', min_version: '1.2.0', action: 'level' });
+    expect(view.container.textContent).toContain('Each move of the fader runs this action');
+    view.unmount();
+    view = render(<Harness fader plugins={plugins} initial={{ type: 'plugin', plugin: 'com.example.dimmer', min_version: '1.0.0', action: 'toggle' }} seen={[]} />);
+    expect(view.container.textContent).toContain('Dimmer: Toggle does not follow a fader');
+  });
+
   it('takes the first installed plugin for a fresh pick and generates the form from its manifest', () => {
     const seen: BindingAction[] = [];
     view = render(<Harness initial={{ type: 'plugin', plugin: '', min_version: '1.0.0', action: '' }} seen={seen} />);

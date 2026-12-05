@@ -57,7 +57,9 @@ describe('picker catalogue', () => {
 
 describe('scope filtering', () => {
   it('offers faders only the position-driven actions', () => {
-    expect(types(entriesForScope('binding-fader'))).toEqual(['volume_from_position', 'mic_input_volume_from_position', 'obs_input_volume_from_position']);
+    expect(types(entriesForScope('binding-fader'))).toEqual(['volume_from_position', 'mic_input_volume_from_position', 'obs_input_volume_from_position', 'plugin']);
+    expect(isValidForControl('plugin', 'm005s')).toBe(true);
+    expect(isValidForControl('plugin', 'm4315')).toBe(true);
     expect(isValidForControl('mic_input_volume_from_position', 'm005s')).toBe(true);
     expect(isValidForControl('mic_input_volume_from_position', 'm003k')).toBe(false);
     expect(types(entriesForScope('binding'))).not.toContain('mic_input_volume_from_position');
@@ -105,7 +107,7 @@ describe('scope filtering', () => {
     expect(groups.find(group => group.category === 'obs')!.entries).toHaveLength(1);
     expect(groups.find(group => group.category === 'streamlabs')!.entries).toHaveLength(1);
     expect(groups.find(group => group.category === 'twitch')!.entries).toHaveLength(1);
-    expect(pickerGroups('', 'binding-fader').map(group => group.label)).toEqual(['Audio', 'OBS']);
+    expect(pickerGroups('', 'binding-fader').map(group => group.label)).toEqual(['Audio', 'Apps & web', 'OBS']);
   });
 });
 

@@ -292,6 +292,15 @@ class PluginTests(unittest.TestCase):
                                               {"brightness_pct": 40, "entity_id": "light.desk"})])
         self.assertTrue(self.results()[0]["ok"])
 
+    def test_a_check_after_a_service_call_reads_the_server_again(self):
+        self.plugin.check({"type": "check", "request": 20, "condition": "is_on", "params": PARAMS})
+        self.open.states["light.desk"] = state("light.desk", "off")
+        self.plugin.handle({"type": "invoke", "request": 21, "action": "service",
+                            "params": {"service": "light.turn_off", "entity": "light.desk", "url": BASE, "token": "t"}})
+        drain(self.plugin)
+        self.plugin.check({"type": "check", "request": 22, "condition": "is_on", "params": PARAMS})
+        self.assertEqual([r.get("value") for r in self.results()], [True, None, False])
+
     def test_a_service_call_with_bad_data_fails_at_once(self):
         for data in ("{nope", "[1, 2]"):
             self.plugin.handle({"type": "invoke", "request": 7, "action": "service",

@@ -198,10 +198,15 @@ class Mac:
             return self.system(timeout)
         return self.teams()
 
+    def mic_target(self, app):
+        """The app "auto" stands for now: Zoom while it is in a meeting, else the Mac's microphone."""
+        if app == "auto":
+            return "zoom" if self.zoom().meeting else "system"
+        return app
+
     def set_mic(self, app, mute):
         """mute: True mutes, False unmutes, None toggles."""
-        if app == "auto":
-            app = "zoom" if self.zoom().meeting else "system"
+        app = self.mic_target(app)
         if app == "teams":
             if mute is not None:
                 raise MeetingError("Teams can only toggle: it does not say whether you are muted")
@@ -409,9 +414,7 @@ class Plugin:
                     self.result(request, MeetingError("push to talk needs Zoom or the Mac's microphone: Teams "
                                                       "does not say whether you are muted"))
                     return
-                with self.lock:
-                    self.held[control] = app
-                self.queue(request, lambda: self.mac.set_mic(app, False))
+                self.queue(request, lambda: self.talk(control, app))
                 return
             # Only a key the app draws for this action is sure to send its release: anywhere else, toggle.
             self.log("push to talk works on a key's Press, with the key drawn by this plugin; elsewhere a press "
@@ -419,6 +422,14 @@ class Plugin:
             mode = "toggle"
         mute = {"toggle": None, "mute": True, "unmute": False}[mode]
         self.queue(request, lambda: self.mac.set_mic(app, mute))
+
+    def talk(self, control, app):
+        """Unmutes for push to talk, keeping the app it unmuted, so the release mutes that same one even if "auto"
+        would pick another by then (a Zoom meeting started while the key was held)."""
+        target = self.mac.mic_target(app)
+        self.mac.set_mic(target, False)
+        with self.lock:
+            self.held[control] = target
 
     def release(self, control):
         with self.lock:

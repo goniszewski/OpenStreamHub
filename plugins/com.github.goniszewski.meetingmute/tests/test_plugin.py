@@ -228,6 +228,19 @@ class PluginTests(unittest.TestCase):
         drain(self.plugin)
         self.assertTrue(self.fake.muted)
 
+    def test_push_to_talk_mutes_on_release_what_it_unmuted(self):
+        self.fake.processes.discard("zoom.us")
+        self.mac.set_mic("system", True)
+        self.appear(app="auto", mode="push_to_talk")
+        self.invoke(12, app="auto", mode="push_to_talk")
+        drain(self.plugin)
+        self.assertEqual(self.fake.level, 60)
+        self.fake.processes.add("zoom.us")  # a Zoom meeting starts while the key is held
+        self.plugin.handle({"type": "event", "action": "mic", "params": {}, "gesture": "released", "control": KEY})
+        drain(self.plugin)
+        self.assertEqual(self.fake.level, 0)
+        self.assertFalse(self.fake.muted)
+
     def test_push_to_talk_off_screen_toggles_and_says_so(self):
         self.invoke(5, app="zoom", mode="push_to_talk")
         drain(self.plugin)

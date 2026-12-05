@@ -645,9 +645,15 @@ class Plugin:
             error = failure
             if request is None:  # an input event has no result to carry it
                 self.log("%s failed: %s" % (item["kind"], failure), once=True)
-        self.result(request, error)
         with self.lock:
-            self.latest.pop((item.get("base"), item.get("entity")), None)
+            if item["kind"] == "service":
+                # Any service can change any entity: forget every reading of that server before answering, so a
+                # check right after it reads Home Assistant again.
+                for cached in [cached for cached in self.latest if cached[0] == item["base"]]:
+                    del self.latest[cached]
+            else:
+                self.latest.pop((item["base"], item["entity"]), None)
+        self.result(request, error)
         if item["kind"] != "service":
             time.sleep(AFTER_COMMAND_SECONDS)
         self.refresh()

@@ -19,7 +19,7 @@ Requires OpenStreamHub 0.5.0 or later, macOS 12 or later (for the `shortcuts` co
 ## Install
 
 1. In OpenStreamHub, open **Settings > Plugins**, choose **Install…**, pick this folder (`plugins/com.github.goniszewski.shortcuts` in a copy of the repository) and choose **Install and enable**.
-2. Bind a key's **Press** to the **Plugin** action (Apps & web), with **Shortcuts** as the plugin and **Run a shortcut** as its action, type the shortcut's name as the Shortcuts app shows it, and run the profile in **Live**, with Settings > Let OpenStreamHub drive the display set to **App**.
+2. Bind a key's **Press** to the **Plugin** action (Apps & web), with **Shortcuts** as the plugin and **Run a shortcut** as its action, type the shortcut's name as the Shortcuts app shows it (with an OpenStreamHub newer than 0.6.0, clicking into the field lists your shortcuts to pick from), and run the profile in **Live**, with Settings > Let OpenStreamHub drive the display set to **App**.
 
 The first time a shortcut does something that needs a permission (control another app, read files), macOS or Shortcuts asks, as when you run it from the Shortcuts app.
 
@@ -28,7 +28,6 @@ The first time a shortcut does something that needs a permission (control anothe
 - A press has about 15 seconds. A shortcut that takes longer fails the press when **Wait for it to finish** is on; turn it off for long ones. A shortcut not waited for is stopped after 10 minutes.
 - One run of a shortcut at a time: a press while it still runs fails with "still running".
 - Shortcuts that ask a question or show a menu wait for you in the Shortcuts app's window.
-- The name is typed, not picked from a list: plugins cannot fill a list in the editor yet.
 
 ## What it does on your Mac
 

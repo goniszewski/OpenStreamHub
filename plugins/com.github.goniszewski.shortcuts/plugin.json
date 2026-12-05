@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "com.github.goniszewski.shortcuts",
   "name": "Shortcuts",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "command": ["/usr/bin/python3", "plugin.py"],
   "actions": [
     {
@@ -10,7 +10,7 @@
       "label": "Run a shortcut",
       "image": true,
       "params": [
-        { "id": "name", "label": "Shortcut (its name in the Shortcuts app)", "type": "text", "variables": true, "required": true },
+        { "id": "name", "label": "Shortcut (its name in the Shortcuts app)", "type": "text", "variables": true, "required": true, "lookup": true },
         { "id": "input", "label": "Text to give it (optional)", "type": "text", "variables": true },
         { "id": "wait", "label": "Wait for it to finish (else the press is done once it starts)", "type": "bool", "default": true },
         { "id": "keep_output", "label": "Put its output in the variable shortcut_output", "type": "bool", "default": false }
@@ -22,7 +22,7 @@
       "id": "answers_yes",
       "label": "A shortcut answers yes",
       "params": [
-        { "id": "name", "label": "Shortcut (its name in the Shortcuts app)", "type": "text", "variables": true, "required": true },
+        { "id": "name", "label": "Shortcut (its name in the Shortcuts app)", "type": "text", "variables": true, "required": true, "lookup": true },
         { "id": "input", "label": "Text to give it (optional)", "type": "text", "variables": true }
       ]
     }

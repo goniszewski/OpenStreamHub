@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, RotateCcw } from 'lucide-react';
 import type { BindingAction, PluginAction, PluginCondition, PluginValue, StepAction } from './contracts';
 import { SelectField } from './controls';
 import { useT } from './i18n-react';
 import { pluginIssue } from './action-model';
 import { isSecretParam, pluginActionIssues, pluginDrawsKey, withPluginParam, pluginActionWith, pluginParamIssue, pluginSecretSet, resolvePluginAction, usablePlugins } from './plugins-model';
-import type { PluginManifest, PluginParam } from './plugins-model';
+import type { PluginLookupValue, PluginManifest, PluginParam } from './plugins-model';
 import { usePlugins } from './plugins-context';
 import { useVariables } from './variables-context';
 import type { Invoke } from './profile-session';
@@ -85,6 +85,8 @@ export function PluginParamsForm<T extends PluginAction | PluginCondition>({ id,
 }) {
   const { listing, refresh } = usePlugins();
   const declared = useVariables().map(variable => variable.name);
+  const target = 'action' in use ? { kind: 'action', target: use.action } : { kind: 'condition', target: use.condition };
+  const pluginName = listing?.plugins.find(item => item.manifest?.id === use.plugin)?.manifest?.name ?? use.plugin;
   const extra = pluginActionIssues({ params }, use, declared).filter(issue => issue.startsWith('The plugin has no parameter'));
   return <>
     {params?.map(param => isSecretParam(param)
@@ -93,6 +95,8 @@ export function PluginParamsForm<T extends PluginAction | PluginCondition>({ id,
         onDrop={() => onChange(withPluginParam(use, param, undefined), `plugin-param-${param.id}`)} onStored={refresh} />
       : <PluginParamField key={`${useKey}:${param.id}`} id={id(`plugin-param-${param.id}`)} param={param}
         value={use.params?.[param.id]} issue={pluginParamIssue(param, use.params?.[param.id], declared)}
+        lookup={param.lookup && param.type === 'text' && invoke
+          ? { invoke, plugin: use.plugin, pluginName, ...target, params: use.params ?? {} } : undefined}
         onChange={value => onChange(withPluginParam(use, param, value), `plugin-param-${param.id}`)} />)}
     {extra.map(issue => <p key={issue} className="field-error" role="alert">{issue}</p>)}
   </>;
@@ -144,9 +148,66 @@ function SecretParamNote({ id, param, plugin, set, value, invoke, onDrop, onStor
   </>;
 }
 
-function PluginParamField({ id, param, value, issue, onChange }: {
-  id: string; param: PluginParam; value: PluginValue | undefined; issue: string | null; onChange(value: PluginValue | undefined): void;
+// Where a lookup parameter's suggestions come from: the plugin, the action or condition, and its other parameters as
+// the editor holds them (the app sends only the declared ones that are not secret).
+interface LookupSource {
+  invoke: Invoke; plugin: string; pluginName: string; kind: string; target: string; params: Record<string, PluginValue>;
+}
+
+type LookupState = { status: 'idle' } | { status: 'loading' } | { status: 'ready'; values: PluginLookupValue[] } |
+  { status: 'failed'; error: string };
+
+// The suggestions for one lookup parameter, asked for when the field is first focused or the user asks again. The
+// plugin may have to start first, so the answer can take a few seconds; an answer for parameters that have changed
+// since is dropped, and the next focus asks again.
+function useLookup(source: LookupSource | undefined, param: string) {
+  const [state, setState] = useState<LookupState>({ status: 'idle' });
+  const others = source ? Object.fromEntries(Object.entries(source.params).filter(([name]) => name !== param)) : {};
+  const key = source ? JSON.stringify([source.plugin, source.kind, source.target, param, others]) : '';
+  const asked = useRef<string | null>(null);
+  const current = useRef(key);
+  current.current = key;
+  useEffect(() => { asked.current = null; setState({ status: 'idle' }); }, [key]);
+  const load = (again = false) => {
+    if (!source || (!again && asked.current === key)) return;
+    asked.current = key;
+    setState({ status: 'loading' });
+    source.invoke<PluginLookupValue[]>('plugin_lookup', { plugin: source.plugin, kind: source.kind, target: source.target, param, params: others })
+      .then(values => { if (current.current === key) setState({ status: 'ready', values }); })
+      .catch((reason: unknown) => { if (current.current === key) setState({ status: 'failed', error: String(reason) }); });
+  };
+  return { state, load };
+}
+
+function LookupNote({ id, source, state, load }: {
+  id: string; source: LookupSource; state: LookupState; load(again?: boolean): void;
 }) {
+  const t = useT();
+  const plugin = source.pluginName;
+  const button = (label: string) => <>{' '}<button type="button" className="button compact" onClick={() => load(true)}>
+    <RotateCcw size={16} />{label}</button></>;
+  switch (state.status) {
+    case 'idle':
+      return <p className="fine-print">{button(t('actions.plugin.lookupLoad'))}</p>;
+    case 'loading':
+      return <p className="fine-print" role="status">{t('actions.plugin.lookupLoading', { plugin })}</p>;
+    case 'ready':
+      return <p id={id} className="fine-print" role="status">
+        {state.values.length > 0 ? t('actions.plugin.lookupReady', { count: state.values.length, plugin }) : t('actions.plugin.lookupNone', { plugin })}
+        {button(t('actions.plugin.lookupRefresh'))}
+      </p>;
+    case 'failed':
+      return <p className="field-error" role="alert">{t('actions.plugin.lookupFailed', { plugin, error: state.error })}
+        {button(t('actions.plugin.lookupRefresh'))}</p>;
+  }
+}
+
+function PluginParamField({ id, param, value, issue, lookup, onChange }: {
+  id: string; param: PluginParam; value: PluginValue | undefined; issue: string | null; lookup?: LookupSource;
+  onChange(value: PluginValue | undefined): void;
+}) {
+  const suggestions = useLookup(lookup, param.id);
+  const values = suggestions.state.status === 'ready' ? suggestions.state.values : [];
   const t = useT();
   const described = issue ? `${id}-error` : param.variables ? `${id}-note` : undefined;
   const label = `${param.label}${param.required ? '' : ` ${t('actions.plugin.optional')}`}`;
@@ -183,8 +244,13 @@ function PluginParamField({ id, param, value, issue, onChange }: {
         <label className="spaced-label" htmlFor={id}>{label}</label>
         <input id={id} type="text" spellCheck={false} autoCapitalize="off" autoCorrect="off"
           value={typeof value === 'string' ? value : ''} aria-invalid={!!issue} aria-describedby={described}
+          list={lookup ? `${id}-values` : undefined} onFocus={lookup ? () => suggestions.load() : undefined}
           onChange={event => onChange(event.target.value === '' && !param.required ? undefined : event.target.value)} />
+        {lookup && <datalist id={`${id}-values`}>
+          {values.map((item, index) => <option key={index} value={item.value}>{item.label === item.value ? undefined : item.label}</option>)}
+        </datalist>}
         {error}
+        {lookup && <LookupNote id={`${id}-lookup`} source={lookup} state={suggestions.state} load={suggestions.load} />}
         {param.variables && <p id={`${id}-note`} className="fine-print">{t('actions.plugin.variables')}</p>}
       </>;
   }

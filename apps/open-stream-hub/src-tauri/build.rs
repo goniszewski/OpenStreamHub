@@ -18,6 +18,7 @@ fn main() {
             "disable_plugin",
             "set_plugin_secret",
             "forget_plugin_secret",
+            "plugin_lookup",
             "choose_plugin_folder",
             "review_plugin_install",
             "install_plugin",

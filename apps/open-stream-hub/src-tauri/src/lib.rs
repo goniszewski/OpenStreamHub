@@ -986,6 +986,28 @@ fn set_plugin_secret(
     Ok(())
 }
 
+// The values a plugin offers for one text parameter whose manifest says `lookup`, for the editor to suggest. Starts
+// the plugin if no executing profile runs it; it keeps running a minute after the last lookup.
+#[tauri::command(async)]
+fn plugin_lookup(
+    app: tauri::AppHandle,
+    plugin: String,
+    kind: String,
+    target: String,
+    param: String,
+    params: std::collections::BTreeMap<String, cooltek_sdk_service::PluginValue>,
+) -> Result<Vec<plugin_host::LookupValue>, String> {
+    let kind = match kind.as_str() {
+        "action" => cooltek_sdk_service::PluginUseKind::Action,
+        "condition" => cooltek_sdk_service::PluginUseKind::Condition,
+        _ => return Err("a lookup is for an action or a condition".into()),
+    };
+    let host = app
+        .try_state::<plugin_host::PluginHost>()
+        .ok_or("plugins cannot run")?;
+    host.lookup(&plugin, kind, &target, &param, &params)
+}
+
 #[tauri::command(async)]
 fn forget_plugin_secret(
     app: tauri::AppHandle,
@@ -2734,6 +2756,7 @@ pub fn run() {
             disable_plugin,
             set_plugin_secret,
             forget_plugin_secret,
+            plugin_lookup,
             choose_plugin_folder,
             review_plugin_install,
             install_plugin,

@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "com.github.goniszewski.shortcuts",
+  "name": "Shortcuts",
+  "version": "1.0.0",
+  "command": ["/usr/bin/python3", "plugin.py"],
+  "actions": [
+    {
+      "id": "run",
+      "label": "Run a shortcut",
+      "image": true,
+      "params": [
+        { "id": "name", "label": "Shortcut (its name in the Shortcuts app)", "type": "text", "variables": true, "required": true },
+        { "id": "input", "label": "Text to give it (optional)", "type": "text", "variables": true },
+        { "id": "wait", "label": "Wait for it to finish (else the press is done once it starts)", "type": "bool", "default": true },
+        { "id": "keep_output", "label": "Put its output in the variable shortcut_output", "type": "bool", "default": false }
+      ]
+    }
+  ],
+  "conditions": [
+    {
+      "id": "answers_yes",
+      "label": "A shortcut answers yes",
+      "params": [
+        { "id": "name", "label": "Shortcut (its name in the Shortcuts app)", "type": "text", "variables": true, "required": true },
+        { "id": "input", "label": "Text to give it (optional)", "type": "text", "variables": true }
+      ]
+    }
+  ],
+  "permissions": { "network": [], "variables": ["shortcut_output"], "programs": true }
+}

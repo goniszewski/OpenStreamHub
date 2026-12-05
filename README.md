@@ -88,6 +88,7 @@ A plugin adds actions, if / else tests and key pictures of its own: a separate p
 - **[Claude Code](plugins/com.github.goniszewski.claudecode)** (official): your Claude Code sessions on keys, working, waiting for you or done, and a context and cost meter. A press brings the session's terminal to the front and, if you turn it on, answers its permission prompt once you can see it.
 - **[Home Assistant](plugins/com.github.goniszewski.homeassistant)** (official): toggle lights, switches and other entities, run scenes and scripts, turn a knob for brightness or volume, and see each entity's state on its key.
 - **[Meeting Mute](plugins/com.github.goniszewski.meetingmute)** (official): mute and unmute Zoom, or the Mac's microphone for any app, with push to talk and a key that shows whether you are muted; turn the camera on or off.
+- **[Shortcuts](plugins/com.github.goniszewski.shortcuts)** (official): run a shortcut of the macOS Shortcuts app from a key, with its input and output, a key that shows whether it ran, and a condition that asks a shortcut yes or no.
 - **[Notify example](examples/plugins/com.example.notify)**: a small plugin to learn from, showing actions, input events, a condition and a drawn key.
 - **[Writing a plugin](docs/plugins.md)**: the manifest, the protocol and the limits.
 

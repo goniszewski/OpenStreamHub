@@ -523,6 +523,18 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(len(values), plugin.MAX_SUGGESTIONS)
         self.assertEqual(values[0]["value"], "sensor.s0")
 
+    def test_long_names_are_cut_to_what_fits_in_one_line(self):
+        self.plugin.handle({"type": "secrets", "values": {"url": BASE + "/", "token": "secret-token"}})
+        long = "sensor." + "a" * 90
+        self.open.states = {"%s%03d" % (long, index): state("%s%03d" % (long, index), "1", friendly_name="Zoë " * 8)
+                            for index in range(500)}
+        answer = self.lookup("entity")
+        line = json.dumps(answer) + "\n"
+        self.assertLessEqual(len(line.encode("utf-8")), plugin.MAX_LINE)
+        self.assertGreater(len(answer["values"]), 100)
+        self.assertLess(len(answer["values"]), 500)
+        self.assertEqual(answer["values"][0]["value"], long + "000")
+
 
 class ManifestTests(unittest.TestCase):
     def test_the_manifest_names_what_the_plugin_handles(self):

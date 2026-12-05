@@ -37,6 +37,7 @@ LIST_SECONDS = 10.0
 LIST_FRESH_SECONDS = 30.0  # how long a list of the shortcuts is trusted
 # The most shortcut names offered to the editor; the app keeps at most 500.
 MAX_SUGGESTIONS = 500
+MAX_LINE = 64 * 1024  # the longest line the app takes
 RUN_SECONDS = 600.0  # the longest a shortcut that is not waited for may run before it is stopped
 DEFAULT_PRESS_SECONDS = 15.0
 CHECK_SECONDS = 3.0
@@ -52,6 +53,20 @@ MAX_VARIABLE = 1024
 OUTPUT_VARIABLE = "shortcut_output"
 YES = ("true", "yes", "on", "1")
 NO = ("false", "no", "off", "0", "")
+
+
+def suggestions_message(request, values):
+    """The answer to a lookup with as many of `values` as fit, whole, in one line the app takes (64 KiB, newline
+    included, as json.dumps writes it): a longer line would close the connection and restart the plugin."""
+    message = {"type": "result", "request": request, "ok": True, "values": []}
+    used = len(json.dumps(message)) + 1  # the newline
+    for value in values[:MAX_SUGGESTIONS]:
+        size = len(json.dumps(value)) + (2 if message["values"] else 0)  # ", " between entries
+        if used + size > MAX_LINE:
+            break
+        message["values"].append(value)
+        used += size
+    return message
 
 
 class ShortcutError(Exception):
@@ -415,8 +430,7 @@ class Plugin:
             if message.get("param") != "name":
                 raise ShortcutError("no suggestions for %s" % message.get("param"))
             names = self.mac.names(fresh=True)
-            self.send({"type": "result", "request": request, "ok": True,
-                       "values": [{"value": name} for name in names[:MAX_SUGGESTIONS]]})
+            self.send(suggestions_message(request, [{"value": name} for name in names]))
         except Exception as error:
             self.result(request, error)
 

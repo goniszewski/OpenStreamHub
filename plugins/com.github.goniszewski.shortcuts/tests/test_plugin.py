@@ -3,6 +3,7 @@
 The `shortcuts` command is faked, so no test runs a shortcut. One test draws real keys with render.js (macOS only).
 """
 
+import json
 import base64
 import os
 import subprocess
@@ -306,6 +307,14 @@ class LookupTests(PluginTest):
         self.assertEqual(self.results(), [{"type": "result", "request": 5, "ok": True, "values": [
             {"value": "Lights off"}, {"value": "Is it dark"}, {"value": "Echo"}, {"value": "New one"}]}])
         self.assertEqual(self.fake.lists, 2)
+
+    def test_long_names_are_cut_to_what_fits_in_one_line(self):
+        self.fake.names = ["Shortcut number %03d with a long name ✓ %s" % (index, "x" * 120) for index in range(500)]
+        self.plugin.handle({"type": "lookup", "request": 8, "action": "run", "param": "name", "params": {}})
+        answer = self.results()[-1]
+        self.assertLessEqual(len((json.dumps(answer) + "\n").encode("utf-8")), plugin.MAX_LINE)
+        self.assertGreater(len(answer["values"]), 100)
+        self.assertLess(len(answer["values"]), 500)
 
     def test_a_list_that_fails_or_another_field_is_refused(self):
         self.plugin.handle({"type": "lookup", "request": 6, "action": "run", "param": "input", "params": {}})

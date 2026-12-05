@@ -48,6 +48,7 @@ KNOB_MODULE = "m003k"
 MAX_RESPONSE = 1024 * 1024  # an entity's state is small; more is refused
 MAX_LIST_RESPONSE = 16 * 1024 * 1024  # every entity's state, read only for the editor's suggestions
 MAX_SUGGESTIONS = 500  # the app keeps at most 500
+MAX_LINE = 64 * 1024  # the longest line the app takes
 LOOKUP_WAIT_SECONDS = 3.0  # how long a lookup just after the start waits for the app's secrets
 REQUEST_SECONDS = 5.0
 CHECK_SECONDS = 3.0
@@ -76,6 +77,20 @@ GONE_STATES = {"unavailable", "unknown"}
 
 UP = {"clockwise", "right", "up"}
 DOWN = {"counter_clockwise", "left", "down"}
+
+
+def suggestions_message(request, values):
+    """The answer to a lookup with as many of `values` as fit, whole, in one line the app takes (64 KiB, newline
+    included, as json.dumps writes it): a longer line would close the connection and restart the plugin."""
+    message = {"type": "result", "request": request, "ok": True, "values": []}
+    used = len(json.dumps(message)) + 1  # the newline
+    for value in values[:MAX_SUGGESTIONS]:
+        size = len(json.dumps(value)) + (2 if message["values"] else 0)  # ", " between entries
+        if used + size > MAX_LINE:
+            break
+        message["values"].append(value)
+        used += size
+    return message
 
 
 class HomeAssistantError(Exception):
@@ -712,8 +727,7 @@ class Plugin:
             if not base or not token:
                 raise HomeAssistantError("set the address and the access token in Settings > Plugins first")
             found = self.server.suggestions(base, token, message.get("param"))
-            values = [{"value": value, "label": label} for value, label in found[:MAX_SUGGESTIONS]]
-            self.send({"type": "result", "request": request, "ok": True, "values": values})
+            self.send(suggestions_message(request, [{"value": value, "label": label} for value, label in found]))
         except Exception as error:
             self.result(request, error)
 

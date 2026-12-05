@@ -172,7 +172,7 @@ A text parameter with `"lookup": true` gets suggestions in the editor: when the 
 
 - **When.** A lookup comes from the editor, not from a press, so the app starts the plugin for it if no Live run uses it (it must be enabled), and keeps it running for a minute after the last lookup. It asks again when the user asks for a refresh, or when another field of the same action changes.
 - **Fields.** `action` (or `condition`) and `param` name the field. `params` are the action's other parameters as the editor holds them: variables **not** filled in and **no secrets**. A plugin that needs a secret to look things up should ask for `permissions.secrets_at_start`: the `secrets` message may arrive just after the first lookup, so wait for it a moment.
-- **Answer.** `values` lists up to 500 entries, each with a `value` (what goes in the field: one line, up to 2048 bytes) and an optional `label` (shown beside it, up to 128 bytes). Others are dropped. A failure (`"ok":false,"error":"…"`) is shown under the field. The editor waits 5 seconds for the answer, after up to 10 seconds for the plugin to start.
+- **Answer.** `values` lists up to 500 entries, each with a `value` (what goes in the field: one line, up to 2048 bytes) and an optional `label` (shown beside it, up to 128 bytes). Others are dropped. The whole answer is one line like any other, so it must fit in 64 KiB: with long names, send fewer than 500, or the connection closes and the plugin restarts. A failure (`"ok":false,"error":"…"`) is shown under the field. The editor waits 5 seconds for the answer, after up to 10 seconds for the plugin to start.
 
 ## Conditions
 

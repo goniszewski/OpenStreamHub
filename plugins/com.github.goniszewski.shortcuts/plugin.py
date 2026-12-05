@@ -336,6 +336,10 @@ class Plugin:
                 self.finished(name, "failed", "not found")
                 self.result(request, error)
                 return
+        if self.clock() >= deadline:
+            # Listing the shortcuts took the press's whole time: the app has failed it, so nothing may start now.
+            self.result(request, ShortcutError("the press ran out of time before %r could start" % name))
+            return
         with self.lock:
             busy = name.lower() in self.running
             if not busy:

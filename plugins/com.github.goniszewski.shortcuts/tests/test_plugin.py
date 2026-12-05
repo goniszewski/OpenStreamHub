@@ -166,6 +166,23 @@ class RunTests(PluginTest):
         self.press(name="Lights off")
         self.assertIn("still running", self.results()[0]["error"])
 
+    def test_nothing_starts_once_the_press_has_run_out_of_time(self):
+        clock = self.clock
+        listing = self.fake.answer
+
+        def slow(command, input):
+            if command[1] == "list":
+                clock.now += 20  # a list slower than the press's whole time
+            return listing(command, input)
+        self.fake.answer = slow
+        for wait in (True, False):
+            self.press(request=1 if wait else 2, name="Lights off", wait=wait)
+            self.mac.listed = None
+        self.assertEqual([result["error"] for result in self.results()],
+                         ["the press ran out of time before 'Lights off' could start"] * 2)
+        self.assertFalse(any(command[1] == "run" for command, _ in self.fake.calls))
+        self.assertEqual(self.plugin.running, set())
+
     def test_the_wait_is_cut_to_what_the_press_has_left(self):
         self.fake.timeout = True
         self.press(name="Lights off", timeout_ms=2000)

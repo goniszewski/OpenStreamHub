@@ -19,16 +19,17 @@ export function MemoryScreen({ runtime, pathHex, onEnd }: { runtime: DemoRuntime
   const ended = useRef(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const show = (next: Memory) => {
+  // Draws the game; resolves once the module shows it (or the drawing failed).
+  const show = (next: Memory): Promise<void> => {
     current.current = next;
     setMemory(next);
-    void runtime.render(memoryTiles(next)).catch(() => {});
+    return runtime.render(memoryTiles(next)).catch(() => {});
   };
 
   const restart = () => {
     if (hideTimer.current) { clearTimeout(hideTimer.current); hideTimer.current = null; }
     setNewBest(false);
-    show(newMemory());
+    void show(newMemory());
   };
 
   const onKey = (key: number) => {
@@ -36,10 +37,14 @@ export function MemoryScreen({ runtime, pathHex, onEnd }: { runtime: DemoRuntime
     if (key === movesKey) { if (won(before)) restart(); return; }
     const next = flip(before, key);
     if (next === before) return;
-    show(next);
+    const drawn = show(next);
     if (missed(next)) {
-      // The miss turns back once both cards had their moment on the keys.
-      hideTimer.current = setTimeout(() => { hideTimer.current = null; if (current.current === next) show(hide(next)); }, mismatchMs);
+      // The miss turns back once both cards had their moment on the keys: the wait starts when the module shows them,
+      // so a slow module still gives the player the whole time. A restart or leaving the demo moves past `next`.
+      void drawn.then(() => {
+        if (current.current !== next) return;
+        hideTimer.current = setTimeout(() => { hideTimer.current = null; if (current.current === next) void show(hide(next)); }, mismatchMs);
+      });
     } else if (won(next)) {
       const previous = readMemoryBest(storage());
       setBest(keepMemoryBest(storage(), next.moves));
@@ -58,6 +63,7 @@ export function MemoryScreen({ runtime, pathHex, onEnd }: { runtime: DemoRuntime
     window.addEventListener('keydown', onEsc);
     return () => {
       live = false;
+      current.current = newMemory();  // a reveal still drawing starts no timer
       if (hideTimer.current) clearTimeout(hideTimer.current);
       window.removeEventListener('keydown', onEsc);
       void runtime.end('user');

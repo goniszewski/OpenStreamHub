@@ -14,6 +14,7 @@ const storage = () => globalThis.localStorage ?? { getItem: () => null, setItem:
 // The scheduler looks this far ahead on the audio clock, every `tickMs`.
 const lookaheadSeconds = 0.12;
 const tickMs = 25;
+const soundCheckMs = 300;  // how long a resume may take before the Turn on sound button shows
 
 // Keeps time without sound, where Web Audio is missing.
 const silentKit = (): DrumKit => ({ get now() { return performance.now() / 1000; }, running: true, resume: async () => {}, play: () => {}, close: () => {} });
@@ -93,16 +94,21 @@ export function BeatScreen({ runtime, pathHex, turns, onEnd }: { runtime: DemoRu
     stopClock();
     const drumKit = drums();
     // A press on the module is not a click in the app, so the browser may keep the sound off until one.
-    void drumKit.resume().catch(() => {}).then(() => setSoundBlocked(!drumKit.running));
+    askForSound(drumKit);
     clock.current = { interval: setInterval(tick, tickMs), next: drumKit.now + 0.05, step: 0 };
     tick();
   };
 
-  // A click here is one the browser counts, so the kit may start now; the beat keeps playing.
-  const turnOnSound = () => {
-    const drumKit = drums();
-    void drumKit.resume().catch(() => {}).then(() => setSoundBlocked(!drumKit.running));
+  // Asks for sound. A held-back resume() may never settle until a click, so the button is offered after a short wait
+  // whatever the promise does, and taken away once the kit runs.
+  const askForSound = (drumKit: DrumKit) => {
+    const settle = () => { if (kit.current === drumKit) setSoundBlocked(!drumKit.running); };
+    void drumKit.resume().catch(() => {}).then(settle);
+    setTimeout(settle, soundCheckMs);
   };
+
+  // A click here is one the browser counts, so the kit may start now; the beat keeps playing.
+  const turnOnSound = () => askForSound(drums());
 
   const onKey = (key: number) => {
     const next = press(current.current, key);

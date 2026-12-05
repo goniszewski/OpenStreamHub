@@ -96,13 +96,15 @@ export function SimonScreen({ runtime, pathHex, onEnd }: { runtime: DemoRuntime;
     }
     sound().play(pads[pad].frequency, pressMs);
     void draw(next, pad).then(() => after(pressMs)).then(() => {
-      if (flash.current === token && litNow.current === pad) void draw(current.current, null);
+      // Only the press that lit it turns it off: a later press, or a round that has moved on, owns the keys now.
+      if (flash.current === token && current.current === next && litNow.current === pad) void draw(next, null);
     });
     if (roundDone(next)) {
       const reached = score(next);
       if (reached > bestNow.current) { bestNow.current = keepSimonBest(storage(), reached); setBest(bestNow.current); }
       void after(nextRoundMs).then(() => {
         if (current.current !== next) return;
+        flash.current++;
         const following = nextRound(next);
         void draw(following, null);
         void showSequence(following);

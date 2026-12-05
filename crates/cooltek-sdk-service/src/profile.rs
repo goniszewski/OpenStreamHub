@@ -3163,9 +3163,15 @@ impl Profile {
                 .module
                 .validate_selector(binding.control, binding.gesture)
                 .map_err(|error| format!("binding {index}: {error}"))?;
-            if (binding.module == ServiceModule::M005S) != binding.action.is_fader_template() {
+            // A fader follows its position: a fader template, or a plugin action, which hears the position with each
+            // move (the app checks that the plugin's action says it follows a fader).
+            let fader_action = binding.action.is_fader_template()
+                || matches!(binding.action, Action::Plugin { .. });
+            if (binding.module == ServiceModule::M005S && !fader_action)
+                || (binding.module != ServiceModule::M005S && binding.action.is_fader_template())
+            {
                 return Err(format!(
-                    "binding {index}: fader bindings require a fader action (volume_from_position, mic_input_volume_from_position or obs_input_volume_from_position), which are supported only for faders"
+                    "binding {index}: fader bindings require a fader action (volume_from_position, mic_input_volume_from_position, obs_input_volume_from_position or a plugin action that follows a fader), and the position actions are supported only for faders"
                 ));
             }
             validate_serial_number(binding.serial_number.as_deref())

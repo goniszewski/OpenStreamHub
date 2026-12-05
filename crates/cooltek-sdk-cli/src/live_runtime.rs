@@ -2147,6 +2147,25 @@ fn merge_event(
                 dial_function: second_function,
             },
         ) if first == second && first_function == second_function => later.resolution.clone(),
+        // A fader backlog on a plugin action keeps only the latest position: the plugin hears where the fader is,
+        // not every step of the way there.
+        (
+            ProfileResolution::Action {
+                action: first @ Action::Plugin { .. },
+                page_id: None,
+                dial_function: first_function,
+            },
+            ProfileResolution::Action {
+                action: second @ Action::Plugin { .. },
+                page_id: None,
+                dial_function: second_function,
+            },
+        ) if later.event.gesture == Gesture::PositionChanged
+            && first == second
+            && first_function == second_function =>
+        {
+            later.resolution.clone()
+        }
         (ProfileResolution::Unbound, ProfileResolution::Unbound) => later.resolution.clone(),
         _ => return None,
     };
@@ -4281,6 +4300,36 @@ mod tests {
             }),
         );
         assert!(merge_event(&shortcut, &shortcut, false).is_none());
+    }
+
+    #[test]
+    fn a_fader_backlog_on_a_plugin_action_keeps_only_the_latest_position() {
+        let plugin = |id: &str| -> Action {
+            serde_json::from_value(json!({
+                "type": "plugin", "plugin": "com.a.b", "min_version": "1.0.0", "action": id
+            }))
+            .unwrap()
+        };
+        let at = |raw: u16, id: &str| {
+            let mut event = planned(1, Gesture::PositionChanged, action(plugin(id)));
+            event.event.value =
+                Some(cooltek_sdk_service::InputValue::Position { raw, maximum: 100 });
+            event
+        };
+        let merged = merge_event(&at(10, "level"), &at(70, "level"), false).unwrap();
+        assert_eq!(merged.resolution, action(plugin("level")));
+        assert_eq!(
+            merged.event.value,
+            Some(cooltek_sdk_service::InputValue::Position {
+                raw: 70,
+                maximum: 100
+            })
+        );
+        assert_eq!(merged.coalesced, 2);
+        // Another action, or a plugin action on a key, is never merged.
+        assert!(merge_event(&at(10, "level"), &at(70, "other"), false).is_none());
+        let press = planned(0, Gesture::Pressed, action(plugin("level")));
+        assert!(merge_event(&press, &press, false).is_none());
     }
 
     #[test]

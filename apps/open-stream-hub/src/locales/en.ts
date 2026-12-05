@@ -678,6 +678,8 @@ export const en = {
   'actions.plugin.secretMoved': 'Moved to the Keychain. Save the profile to remove the value from it.',
   'actions.plugin.secretDropped': 'Removed. Save the profile, then set the value in Settings > Plugins.',
   'actions.plugin.secretMoveFailed': 'Could not store it in the Keychain: {error}. It is no longer in this draft; Undo puts it back.',
+  'actions.plugin.faderNote': 'Each move of the fader runs this action, with the fader\'s position (0 to 100 %); quick moves send only where the fader ended up.',
+  'actions.plugin.notFader': '{plugin}: {action} does not follow a fader, so moving it fails. Pick an action that does.',
   'actions.plugin.hint': 'Asks the plugin to do this when pressed and waits for its answer.',
   'actions.plugin.more': 'A plugin is a separate program on this Mac that runs as you, so it can do anything you could: only install plugins you trust. The app starts it while a profile that uses it is executed (Live) and stops it afterwards; in Test mode a press only logs what would run. A press fails if the plugin is not enabled in Settings > Plugins, is not running, is missing or too old, refuses the values, or does not answer within 15 seconds (as a step, what is left of the sequence\'s 15 seconds). It can be a multi-action or if / else step. A profile you import that holds this action runs as a dry run until you review it and allow it to execute actions.',
   'actions.program.path': 'Program',

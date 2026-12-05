@@ -210,7 +210,8 @@ export function ActionFields({ action, fader, selectorKey, onChange, onSetUpObs,
     {action?.type === 'terminal_command' && <TerminalCommandFields action={action} onChange={onChange} />}
     {action?.type === 'mic_input_volume_from_position' && <p className="fine-print">{t('actions.micVolumeFromPosition')}</p>}
     {action?.type === 'obs_input_volume_from_position' && <FaderObsInputFields action={action} onChange={onChange} onSetUpObs={onSetUpObs} catalog={catalog} />}
-    {action && !isFaderTemplate(action) && action.type !== 'macro' && action.type !== 'multi_action' && action.type !== 'conditional' && action.type !== 'profile' && action.type !== 'timer' && action.type !== 'terminal_command' &&
+    {fader && action?.type === 'plugin' && <PluginFields prefix="" action={action} fader onChange={(next, field) => onChange(next, field)} invoke={invoke} hint={(summary, more) => <Hint hint={summary}>{more}</Hint>} />}
+    {action && !isFaderTemplate(action) && !(fader && action.type === 'plugin') && action.type !== 'macro' && action.type !== 'multi_action' && action.type !== 'conditional' && action.type !== 'profile' && action.type !== 'timer' && action.type !== 'terminal_command' &&
       <StepFields prefix="" action={action} inputKey={selectorKey} onChange={(next, field) => onChange(next, field)} onSetUpObs={onSetUpObs} catalog={catalog} streamlabs={streamlabs} twitch={twitch} invoke={invoke} />}
   </>;
 }

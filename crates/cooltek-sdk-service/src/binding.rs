@@ -412,6 +412,72 @@ mod tests {
     }
 
     #[test]
+    fn a_fader_may_run_a_plugin_action_which_hears_its_position_with_the_event() {
+        let plugin: Action = serde_json::from_value(serde_json::json!({
+            "type": "plugin", "plugin": "com.a.b", "min_version": "1.0.0", "action": "level"
+        }))
+        .unwrap();
+        let engine = engine(vec![Binding {
+            module: ServiceModule::M005S,
+            control: 2,
+            gesture: Gesture::PositionChanged,
+            serial_number: None,
+            action: plugin.clone(),
+        }]);
+        let device = DeviceContext {
+            module: ServiceModule::M005S,
+            serial_number: None,
+        };
+        let input = InputEvent {
+            timestamp_micros: 0,
+            control: 2,
+            gesture: Gesture::PositionChanged,
+            value: Some(InputValue::Position {
+                raw: 40,
+                maximum: 100,
+            }),
+        };
+        // The action reaches the dispatcher as it is: the position goes to the plugin as the invoke's input.
+        assert_eq!(engine.action_for(&device, &input).unwrap(), Some(plugin));
+    }
+
+    #[test]
+    fn other_actions_stay_off_faders_and_position_actions_off_other_controls() {
+        for (module, gesture, control, action) in [
+            (
+                ServiceModule::M005S,
+                Gesture::PositionChanged,
+                2,
+                Action::ToggleMute,
+            ),
+            (
+                ServiceModule::M003K,
+                Gesture::Clockwise,
+                1,
+                Action::VolumeFromPosition,
+            ),
+        ] {
+            let profile = Profile {
+                schema_version: 1,
+                name: "Desk".into(),
+                bindings: vec![Binding {
+                    module,
+                    control,
+                    gesture,
+                    serial_number: None,
+                    action,
+                }],
+                keypad: None,
+                dial_functions: None,
+                dial_display: None,
+                screen_brightness: None,
+                variables: Vec::new(),
+            };
+            assert!(BindingEngine::new(profile).is_err(), "{module:?}");
+        }
+    }
+
+    #[test]
     fn microphone_fader_binding_resolves_to_an_absolute_input_volume() {
         let engine = engine(vec![Binding {
             module: ServiceModule::M005S,

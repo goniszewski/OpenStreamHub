@@ -88,7 +88,8 @@ export function pickerEntryIsCurrent(entry: PickerActionType, action: PickerActi
     || (entry === 'twitch' && !!action?.startsWith('twitch_'));
 }
 
-// Which catalogue the picker offers: faders take only the position-driven actions, multi-action
+// Which catalogue the picker offers: faders take only the position-driven actions and plugin actions (of a plugin
+// action that says it follows a fader), multi-action
 // steps cannot nest multi-actions, profiles or timers, and every other control offers all but the fader actions.
 // A 'branch' step is a step of an if / else list, which may also hold another if / else.
 export type PickerScope = 'binding' | 'binding-fader' | 'step' | 'branch';
@@ -99,7 +100,7 @@ const faderTypes: ReadonlyArray<PickerActionType> = ['volume_from_position', 'mi
 const stepExcluded: ReadonlyArray<PickerActionType> = ['multi_action', 'conditional', 'macro', 'profile', 'timer', 'terminal_command', ...faderTypes];
 
 export function entriesForScope(scope: PickerScope): ReadonlyArray<PickerEntry> {
-  if (scope === 'binding-fader') return pickerEntries.filter(entry => faderTypes.includes(entry.type));
+  if (scope === 'binding-fader') return pickerEntries.filter(entry => faderTypes.includes(entry.type) || entry.type === 'plugin');
   if (scope === 'step') return pickerEntries.filter(entry => !stepExcluded.includes(entry.type));
   if (scope === 'branch') return pickerEntries.filter(entry => entry.type === 'conditional' || !stepExcluded.includes(entry.type));
   return pickerEntries.filter(entry => !faderTypes.includes(entry.type));
@@ -107,7 +108,7 @@ export function entriesForScope(scope: PickerScope): ReadonlyArray<PickerEntry> 
 
 // Whether a type may be dropped on (or assigned to) a control of this module.
 export function isValidForControl(type: PickerActionType, module: ServiceModule): boolean {
-  return module === 'm005s' ? faderTypes.includes(type) : !faderTypes.includes(type);
+  return module === 'm005s' ? faderTypes.includes(type) || type === 'plugin' : !faderTypes.includes(type);
 }
 
 // Case-insensitive; every whitespace-separated word of the query must appear in the label,

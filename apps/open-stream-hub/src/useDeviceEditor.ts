@@ -212,7 +212,7 @@ export function useDeviceEditor(session: ProfileSession, state: SessionState, co
     if (!clipboard) { session.setNotice('Nothing is copied yet. Copy a key or a binding first.'); return true; }
     if (clipboard.kind === 'key') { session.setError('The clipboard holds a key. Select a key of the 15-key module to paste it.'); return true; }
     if (isFaderTemplate(clipboard.action) && selection.module !== 'm005s') { session.setError('This action is available only for faders.'); return true; }
-    if (selection.module === 'm005s') { session.setError('Faders take only “Output volume follows position”.'); return true; }
+    if (selection.module === 'm005s' && clipboard.action.type !== 'plugin') { session.setError('Faders take only the actions that follow a position, and plugin actions that follow a fader.'); return true; }
     if (selection.module === 'm131e' && profile.dial_functions) { session.setError('This profile uses dial functions, so encoder bindings are edited in the dial functions editor of the inspector.'); return true; }
     try {
       const replaced = profile.bindings.some(item => sameSelector(item, selection));

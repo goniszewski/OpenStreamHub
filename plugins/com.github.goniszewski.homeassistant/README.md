@@ -5,6 +5,9 @@ An OpenStreamHub plugin for [Home Assistant](https://www.home-assistant.io). Key
 | Action | On a key | On a knob, the dial or a roller | The key shows |
 | --- | --- | --- | --- |
 | **Toggle or run an entity** | Toggles it, or runs it (see below) | Turning changes it by the step; pressing toggles | The state: a lit lamp in the light's colour, an unlit ring, a sensor's value |
+
+**On a fader** (the 5-fader module, with an OpenStreamHub newer than 0.6.0), **Toggle or run an entity** sets the entity to the fader's position: a light's brightness (all the way down turns it off), a media player's volume, a cover's position, a fan's speed, and an `input_number` or a thermostat across its own range. Other entities fail the move. Quick moves send only where the fader ended up.
+
 | **Call a service** | Calls any service, such as `light.turn_on` with `{"brightness_pct": 40}` | The same, on the gesture it is bound to | Its own face |
 
 | Condition | Holds when |

@@ -97,6 +97,7 @@ Unknown fields are refused, so a misspelt field is an error, not silently ignore
 | `conditions` | Optional, up to 64, ids unique among conditions (one may repeat an action's id). Each has an `id`, `label` and `params` with exactly the action rules, `secret` and `variables` included, but no `events` or `image` (see [Conditions](#conditions)) |
 | `events` | Optional, `true` or `false` (the default). With `true` the plugin also hears the other input on keys and controls bound to this action (see [Input events](#input-events)) |
 | `image` | Optional, `true` or `false` (the default). With `true` the plugin draws the keys that run this action and hears when they are on screen (see [Key images](#key-images)) |
+| `fader` | Optional, `true` or `false` (the default). With `true` a fader may run this action: each move is an invoke whose `input` has the fader's `position` (see [Faders](#faders)). Only these actions are offered for a fader, and the app refuses a fader's invoke of any other |
 | `params` | Up to 32 per action or condition, ids unique, with the variable name rules (1 to 32 of `a-z`, `0-9` and `_`, starting with a letter) |
 | `type` | `text`, `number`, `bool` or `choice` |
 | `required` | The press fails, and the editor shows an error, when the parameter is missing |
@@ -130,7 +131,7 @@ The plugin connects to `OSH_PLUGIN_SOCKET` (a Unix socket in a 0700 folder). Eac
 
 ## Input events
 
-An invoke tells a plugin about the one gesture its action is bound to. With `"events": true` on the action, it also hears the rest of the input on the keys and controls bound to it, for example to hold a key (push to talk) or tell a knob's turn direction. Faders take only fader actions, so a plugin never hears one.
+An invoke tells a plugin about the one gesture its action is bound to. With `"events": true` on the action, it also hears the rest of the input on the keys and controls bound to it, for example to hold a key (push to talk) or tell a knob's turn direction. A fader is heard only through an action with `"fader": true` (see [Faders](#faders)).
 
 ```json
 {"type":"event","action":"talk","params":{"channel":"team"},"gesture":"released","control":{"module":"m4315","index":3}}
@@ -144,6 +145,18 @@ An invoke tells a plugin about the one gesture its action is bound to. With `"ev
 - **A press may have no release, and a release may have no press.** Only a key the action draws (see [Key images](#key-images)) is told when it goes away (a page switch, a profile stop, a switch to Test, a reconnect); other keys and controls are not, so a held key may never send its release. A release may come for a press made in a Test run, or for a press the module dropped because it had fallen far behind. Do not keep a key "on" forever waiting for one.
 
 The example plugin's **Hold** action logs how long a key was held.
+
+## Faders
+
+A fader can run a plugin action whose manifest says `"fader": true`. Each move is an `invoke` like a press, with the fader's position in its `input`:
+
+```json
+{"type":"invoke","request":12,"action":"level","params":{"entity":"light.desk"},"timeout_ms":15000,"input":{"gesture":"position_changed","control":{"module":"m005s","index":2},"position":{"raw":63,"maximum":127}}}
+```
+
+- **Position.** `raw` from 0 (bottom) to `maximum` (top); `raw * 100 / maximum` is the percent. Read it from every invoke: the app sends where the fader is, never a change.
+- **Pace.** A fader moves in many small steps. When the module falls behind, moves are merged and only the latest position is sent, so do not count on hearing every one. Answer each invoke once; a plugin that is still busy with an earlier move may answer the older ones at once and act on the newest.
+- **What the app checks.** A fader's invoke of an action without `"fader": true` fails before the plugin hears it, with an error in the activity log, as when the plugin was updated to a version that dropped it.
 
 ## Conditions
 

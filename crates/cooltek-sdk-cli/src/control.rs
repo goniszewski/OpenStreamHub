@@ -19,6 +19,9 @@
 //!   keypad, through the handle the run holds. Accepted only by a run that has the module in software mode and draws
 //!   nothing itself (no display sync), such as the one a demo starts; any other run refuses it, so a profile's own
 //!   key artwork is never overwritten. The image is checked as the SDK checks every key image before anything is written.
+//! - `{"id":16,"type":"dial_image","jpeg":"<base64>"}` draws one 240×240 baseline JPEG (at most 40 KiB) on the M131E
+//!   dial's screen, on the same terms: only a run that holds the dial in software mode and draws nothing itself, such
+//!   as a demo's.
 //!
 //! Lighting, only for modules with per-LED lighting (the knobs and the faders):
 //!
@@ -91,6 +94,8 @@ pub struct Hooks {
     pub profile: Option<ProfileSwap>,
     /// Whether the run accepts `key_image`: an M4315 in software mode that draws nothing of its own.
     pub key_images: bool,
+    /// Whether the run accepts `dial_image`: an M131E in software mode that draws nothing of its own.
+    pub dial_images: bool,
     /// Whether the run accepts `dial_look`: an M131E held in software mode.
     pub dial_lighting: bool,
     /// The run's variables, read and set by `get_variables` and `set_variable`.
@@ -150,6 +155,9 @@ enum Request {
     DialLook {
         backlight: u8,
     },
+    DialImage {
+        jpeg: String,
+    },
     SetVariable {
         name: String,
         // Read as a plain value first, so a value of no variable kind is answered with the request's id.
@@ -192,6 +200,35 @@ const NO_PLUGIN_IMAGES: &str = "this run does not draw its keys for plugins (it 
 
 /// The largest key image accepted, well under the 64 KiB a control line may carry once encoded.
 const MAX_KEY_IMAGE: usize = 40 * 1024;
+
+/// The largest dial image accepted, as for a plugin's dial picture.
+const MAX_DIAL_IMAGE: usize = 40 * 1024;
+
+fn draw_dial<T: ReportTransport + ?Sized>(
+    transport: &T,
+    length: &OnceLock<usize>,
+    jpeg: &str,
+) -> Result<u128, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let jpeg = STANDARD
+        .decode(jpeg)
+        .map_err(|_| "the dial image is not valid base64".to_string())?;
+    if jpeg.len() > MAX_DIAL_IMAGE {
+        return Err("the dial image is too large".into());
+    }
+    let length = match length.get() {
+        Some(length) => *length,
+        None => {
+            let read = cooltek_sdk_masterhub::output_report_length(transport, 0x02)
+                .map_err(|error| error.to_string())?;
+            *length.get_or_init(|| read)
+        }
+    };
+    let started = std::time::Instant::now();
+    cooltek_sdk_masterhub::dial::display_jpeg(transport, &jpeg, length)
+        .map_err(|error| error.to_string())?;
+    Ok(started.elapsed().as_micros())
+}
 
 fn draw_key<T: ReportTransport + ?Sized>(
     transport: &T,
@@ -266,6 +303,14 @@ pub fn answer<T: ReportTransport + ?Sized>(
                     .map(|micros| json!({"write_micros": micros}))
             } else {
                 Err("this run does not take key images".to_string())
+            }
+        }
+        (Request::DialImage { jpeg }, _) => {
+            if hooks.dial_images {
+                draw_dial(transport, &hooks.key_report_length, &jpeg)
+                    .map(|micros| json!({"write_micros": micros}))
+            } else {
+                Err("this run does not take dial images".to_string())
             }
         }
         (Request::DialLook { backlight }, _) => {
@@ -1021,6 +1066,33 @@ mod tests {
                 .iter()
                 .all(|report| report[0] == 0x02 && report[6] == 4)
         );
+    }
+
+    #[test]
+    fn a_dial_image_is_drawn_only_by_a_run_that_takes_them() {
+        let device = fake();
+        let line = format!(
+            r#"{{"id":9,"type":"dial_image","jpeg":"{}"}}"#,
+            key_jpeg(240)
+        );
+        let refused = answer(&device, None, &Hooks::default(), &line);
+        assert_eq!(refused["ok"], false);
+        assert_eq!(refused["id"], 9);
+        assert!(device.writes.borrow().is_empty());
+        let hooks = Hooks {
+            dial_images: true,
+            ..Hooks::default()
+        };
+        let drawn = answer(&device, None, &hooks, &line);
+        assert_eq!(drawn["ok"], true, "{drawn}");
+        assert!(!device.writes.borrow().is_empty());
+        let bad = answer(
+            &device,
+            None,
+            &hooks,
+            r#"{"id":10,"type":"dial_image","jpeg":"not base64!"}"#,
+        );
+        assert_eq!(bad["ok"], false);
     }
 
     #[test]

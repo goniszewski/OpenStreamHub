@@ -30,6 +30,7 @@ export class DemoRuntime {
   private serviceId: string | null = null;
   private unlisten: (() => void)[] = [];
   private drawn = new Map<number, string>();
+  private dialShown: string | null = null;
   private chain: Promise<unknown> = Promise.resolve();
   private onKey: (key: number) => void = () => {};
   private onTurn: (control: number, turn: Turn) => void = () => {};
@@ -90,6 +91,7 @@ export class DemoRuntime {
     this.onPosition = onPosition ?? (() => {});
     this.onEnd = onEnd;
     this.drawn.clear();
+    this.dialShown = null;
     const timers = { set: this.options.setTimeout ?? ((callback, ms) => setTimeout(callback, ms)), clear: this.options.clearTimeout ?? (handle => clearTimeout(handle as ReturnType<typeof setTimeout>)) };
     let ready: () => void = () => {};
     let failed: (error: Error) => void = () => {};
@@ -126,6 +128,18 @@ export class DemoRuntime {
         await this.options.invoke('demo_key_image', { serviceId: this.serviceId, key, imageBase64: image });
         this.drawn.set(key, image);
       }
+    });
+    this.chain = drawing.catch(() => {});
+    return drawing;
+  }
+
+  // Draws a picture (a base64 PNG) on the dial's screen, for a demo that holds the dial as drawn. A picture the dial
+  // already shows is not sent again.
+  renderDial(image: string | null): Promise<void> {
+    const drawing = this.chain.then(async () => {
+      if (this.phase !== 'running' || !this.serviceId || image === null || this.dialShown === image) return;
+      await this.options.invoke('demo_dial_image', { serviceId: this.serviceId, imageBase64: image });
+      this.dialShown = image;
     });
     this.chain = drawing.catch(() => {});
     return drawing;

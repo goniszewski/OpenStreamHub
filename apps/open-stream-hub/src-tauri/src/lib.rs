@@ -1447,6 +1447,25 @@ fn demo_key_image(
     .map(drop)
 }
 
+// A demo's picture for the dial's screen, as the webview drew it, for a demo that holds the dial in software mode.
+#[tauri::command(async)]
+fn demo_dial_image(
+    state: State<'_, AppState>,
+    service_id: String,
+    image_base64: String,
+) -> Result<(), String> {
+    let jpeg = demo::dial_jpeg(image_base64)?;
+    let pipe = state
+        .services
+        .control(&service_id)
+        .ok_or("the demo is not running")?;
+    pipe.request(
+        serde_json::json!({"type":"dial_image","jpeg":jpeg}),
+        service::CONTROL_TIMEOUT,
+    )
+    .map(drop)
+}
+
 // What a knob or fader module reports about its LEDs: live brightness and the
 // saved effect per LED, never a colour. Read only. A module a run holds
 // answers through that run's control channel.
@@ -2743,6 +2762,7 @@ pub fn run() {
             demo_speed_pass,
             demo_speed_cancel,
             demo_key_image,
+            demo_dial_image,
             start_service,
             stop_service,
             resume_session,

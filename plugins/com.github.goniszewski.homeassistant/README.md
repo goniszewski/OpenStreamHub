@@ -23,9 +23,10 @@ An OpenStreamHub plugin for [Home Assistant](https://www.home-assistant.io). Key
 | `lock` | Unlock when locked, else lock | Nothing |
 | `cover` | Open or close | Position (open or close when it reports none) |
 | `media_player` | Play or pause | Volume |
-| `input_number`, `counter` | Toggle does nothing useful: bind a turn | One of the entity's own steps |
+| `counter` | Count up by one | One of the counter's own steps |
+| `input_number` | Redraws the key | One of the entity's own steps |
 | `climate` | Toggle | Target temperature, by the thermostat's own step |
-| `sensor`, `binary_sensor`, `weather` and other read-only domains | Redraws the key | Nothing |
+| `sensor`, `binary_sensor`, `weather`, `input_text`, `input_datetime` and other read-only domains | Redraws the key | Nothing |
 
 Clockwise, right and a roller's up go up; the other way goes down. A fast turn is merged into one change.
 
@@ -33,14 +34,14 @@ Clockwise, right and a roller's up go up; the other way goes down. A fast turn i
 
 1. In Home Assistant, open your profile (your name, bottom left), then **Security**, and under **Long-lived access tokens** choose **Create token**. Copy it.
 2. In OpenStreamHub, open **Settings > Plugins** and choose **Install…**. Pick this folder, `plugins/com.github.goniszewski.homeassistant`, in a copy of the repository (the release page's **Source code (zip)**, unzipped, has it). Review what it declares, then choose **Install and enable**.
-3. In **Settings > Plugins**, set **Long-lived access token** to the token. It is kept in the macOS Keychain and shared by every key of this plugin.
-4. Bind a key's **Press** to the **Plugin** action (Apps & web), with **Home Assistant** as the plugin and **Toggle or run an entity** as its action. Set the entity (such as `light.desk`; Home Assistant shows it under **Settings > Devices & services > Entities**) and, if yours differs, the address. Run the profile in **Live**, with **Settings > Let OpenStreamHub drive the display** set to **App** so the app draws the keys.
+3. In **Settings > Plugins**, set **Address** to your server (such as `http://homeassistant.local:8123`) and **Long-lived access token** to the token. Both are kept in the macOS Keychain and shared by every key of this plugin, so the plugin talks to one Home Assistant server. The address is a secret on purpose: a profile you import cannot point your keys, and your token, at another server.
+4. Bind a key's **Press** to the **Plugin** action (Apps & web), with **Home Assistant** as the plugin and **Toggle or run an entity** as its action. Set the entity (such as `light.desk`; Home Assistant shows it under **Settings > Devices & services > Entities**). Run the profile in **Live**, with **Settings > Let OpenStreamHub drive the display** set to **App** so the app draws the keys.
 
-**The keys show "press once" until the first press.** The app sends the token only with a press or an if / else check, never when a key appears or a knob turns, and the plugin keeps it in memory only. So after the app or the plugin starts, press any key bound to this plugin once (or run an if / else that tests it); from then on every key of that Home Assistant address shows its state, and knob turns work too.
+**The keys show "press once" until the first press.** The app sends the token only with a press or an if / else check, never when a key appears or a knob turns, and the plugin keeps it in memory only. So after the app or the plugin starts, press any key bound to this plugin once (or run an if / else that tests it); from then on every key shows its state, and knob turns work too.
 
 ## What it does on your Mac
 
-- **Talks only to the address you give**, over Home Assistant's REST API (`/api/states/<entity>` and `/api/services/<domain>/<service>`), with the token as a bearer token. A redirect is refused rather than followed, so the token is never sent elsewhere. Use `https://` for a server outside your network.
+- **Talks only to the address set in Settings > Plugins**, over Home Assistant's REST API (`/api/states/<entity>` and `/api/services/<domain>/<service>`), with the token as a bearer token. A redirect is refused rather than followed, so the token is never sent elsewhere. Use `https://` for a server outside your network.
 - **Reads each entity on screen every 2 seconds**, and just after each press or turn. With many keys on screen that is one request per entity every 2 seconds.
 - **Draws keys** with AppKit through `osascript -l JavaScript render.js`, as 72×72 PNGs (240×240 on the dial). The last key drawn is kept in its data folder (`OSH_PLUGIN_DATA/keys`).
 - **A press is answered once Home Assistant has answered**, so a failure (the token refused, an unknown entity, the server offline) fails the press with the reason in the activity log. Input events and turns have no answer: their failures go to the plugin's log in Settings > Plugins.

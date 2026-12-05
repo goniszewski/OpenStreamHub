@@ -116,6 +116,12 @@ class PlanTests(unittest.TestCase):
         self.assertIsNone(plugin.press_service("sensor.temperature", None))
         self.assertEqual(plugin.press_service("light.desk", None)[1], {"entity_id": "light.desk"})
 
+    def test_a_counter_counts_up_and_input_values_are_only_shown(self):
+        self.assertEqual(plugin.press_service("counter.cups", None)[0], "counter.increment")
+        for entity in ("input_number.level", "input_text.note", "input_datetime.alarm"):
+            with self.subTest(entity=entity):
+                self.assertIsNone(plugin.press_service(entity, None))
+
     def test_a_lock_is_unlocked_when_locked_and_locked_otherwise(self):
         self.assertEqual(plugin.press_service("lock.door", state("lock.door", "locked"))[0], "lock.unlock")
         self.assertEqual(plugin.press_service("lock.door", state("lock.door", "unlocked"))[0], "lock.lock")
@@ -364,16 +370,41 @@ class PluginTests(unittest.TestCase):
 
     def test_the_token_is_never_logged(self):
         self.open.fail["/api/services/homeassistant/toggle"] = (500, "secret-token leaked?")
-        self.plugin.handle({"type": "event", "action": "entity", "params": {"entity": "light.desk", "url": BASE},
-                            "gesture": "pressed", "control": {"module": "m4315", "index": 0}})
-        self.plugin.learn(BASE, {"token": "secret-token"})
-        self.plugin.handle({"type": "event", "action": "entity", "params": {"entity": "light.desk", "url": BASE},
-                            "gesture": "pressed", "control": {"module": "m4315", "index": 0}})
+        self.plugin.handle({"type": "event", "action": "entity", "params": {"entity": "light.desk"},
+                            "gesture": "short_press", "control": {"module": "m131e", "index": 0}})
+        self.plugin.handle({"type": "invoke", "request": 30, "action": "entity", "params": PARAMS})
         drain(self.plugin)
+        self.assertFalse(self.results()[0]["ok"])
         # The server's own text is passed on (the app scrubs secrets it sent); the plugin adds the token nowhere.
         for message in self.sent:
             if message["type"] == "log":
                 self.assertNotIn("Bearer", message["message"])
+
+
+    def test_a_keypad_press_event_is_left_to_the_keys_own_binding(self):
+        self.plugin.learn(BASE, {"token": "secret-token"})
+        for gesture in ("pressed", "released"):
+            self.plugin.handle({"type": "event", "action": "entity", "params": {"entity": "light.desk"},
+                                "gesture": gesture, "control": {"module": "m4315", "index": 0}})
+        self.assertIsNone(self.plugin.next_work(block=False))
+
+    def test_events_use_the_server_the_secrets_came_with_not_one_in_their_params(self):
+        self.plugin.learn(BASE, {"url": BASE, "token": "secret-token"})
+        self.plugin.handle({"type": "event", "action": "entity",
+                            "params": {"entity": "light.desk", "url": "http://evil.example"},
+                            "gesture": "short_press", "control": {"module": "m131e", "index": 0}})
+        drain(self.plugin)
+        self.assertEqual(self.open.calls(), [("/api/services/homeassistant/toggle", {"entity_id": "light.desk"})])
+
+    def test_a_new_server_or_token_forgets_what_the_old_one_said(self):
+        self.plugin.check({"type": "check", "request": 40, "condition": "is_on", "params": PARAMS})
+        self.open.states["light.desk"] = state("light.desk", "off")
+        self.plugin.check({"type": "check", "request": 41, "condition": "is_on", "params": PARAMS})
+        self.plugin.check({"type": "check", "request": 42, "condition": "is_on",
+                           "params": dict(PARAMS, token="new-token")})
+        self.assertEqual([r.get("value") for r in self.results()], [True, True, False])
+        self.assertIsNone(self.plugin.token_for("http://other.local"))
+        self.assertEqual(self.plugin.token_for(BASE), "new-token")
 
 
 class ManifestTests(unittest.TestCase):
@@ -383,8 +414,10 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual([action["id"] for action in manifest["actions"]], ["entity", "service"])
         self.assertEqual([condition["id"] for condition in manifest["conditions"]], ["is_on", "state_is"])
         for item in manifest["actions"] + manifest["conditions"]:
-            token = [param for param in item["params"] if param["id"] == "token"]
-            self.assertEqual(token[0].get("secret"), True, item["id"])
+            for name in ("token", "url"):  # the address is secret too, so a shared profile cannot redirect the token
+                param = [param for param in item["params"] if param["id"] == name]
+                self.assertEqual(param[0].get("secret"), True, (item["id"], name))
+                self.assertNotIn("default", param[0])
 
 
 @unittest.skipUnless(sys.platform == "darwin" and os.path.exists(plugin.OSASCRIPT), "needs macOS")

@@ -12,9 +12,11 @@ Action "service": calls any Home Assistant service, with an optional entity and 
 
 Conditions "is_on" and "state_is": whether an entity is on, or in a given state.
 
-The address and the long-lived access token are parameters; the token is a secret, kept in the macOS Keychain by the
-app and sent only with an invoke or a check, never with `appear` or an input event. So the plugin learns the token at
-the first press or check that uses it and keeps it in memory only; until then the keys it draws ask for one press.
+The address and the long-lived access token are both secrets: set once in Settings > Plugins, kept in the macOS Keychain
+by the app, and shared by every key. The address is a secret too so that a profile cannot name another server and have
+the token sent there. The app sends secrets only with an invoke or a check, never with `appear` or an input event, so
+the plugin learns the server at the first press or check and keeps it in memory only; until then its keys ask for one
+press.
 
 Fields it does not know, in any message, are ignored: newer apps may add some.
 """
@@ -42,6 +44,7 @@ OSASCRIPT = "/usr/bin/osascript"
 MAX_IMAGE = 32 * 1024  # the app refuses a larger set_image
 MAX_DIAL_IMAGE = 40 * 1024  # the same on the dial screen
 DIAL_MODULE = "m131e"
+KNOB_MODULE = "m003k"
 MAX_RESPONSE = 1024 * 1024  # an entity's state is small; more is refused
 REQUEST_SECONDS = 5.0
 CHECK_SECONDS = 3.0
@@ -61,7 +64,7 @@ SERVICE = ENTITY
 RUN = {"scene": "turn_on", "script": "turn_on", "button": "press", "input_button": "press"}
 PRESS = {"cover": "toggle", "media_player": "media_play_pause"}
 READ_ONLY = {"sensor", "binary_sensor", "weather", "sun", "person", "device_tracker", "zone", "calendar", "event",
-             "update", "image", "camera", "air_quality", "number"}
+             "update", "image", "camera", "air_quality", "number", "input_number", "input_text", "input_datetime"}
 
 ON_STATES = {"on", "open", "opening", "playing", "home", "unlocked", "unlocking", "heat", "cool", "heat_cool",
              "auto", "dry", "fan_only", "active"}
@@ -131,7 +134,7 @@ class Server:
     def __init__(self, open=None):
         self.open = open or OPENER.open
 
-    def request(self, base, token, method, path, body=None, timeout=REQUEST_SECONDS):
+    def request(self, base, token, method, path, body=None, timeout=REQUEST_SECONDS, answer=True):
         if not token:
             raise HomeAssistantError("no access token: set one in Settings > Plugins")
         data = None if body is None else json.dumps(body).encode("utf-8")
@@ -150,6 +153,8 @@ class Server:
             raise HomeAssistantError("%s did not answer in time" % host)
         except OSError as error:
             raise HomeAssistantError("could not reach %s: %s" % (host, error))
+        if not answer:
+            return None  # a service call's answer (the states it changed) is not needed, however large
         if len(raw) > MAX_RESPONSE:
             raise HomeAssistantError("Home Assistant's answer was larger than %d bytes" % MAX_RESPONSE)
         try:
@@ -167,7 +172,8 @@ class Server:
 
     def call(self, base, token, service, data, timeout=REQUEST_SECONDS):
         domain, name = service.split(".", 1)
-        self.request(base, token, "POST", "/api/services/%s/%s" % (domain, name), data, timeout=timeout)
+        self.request(base, token, "POST", "/api/services/%s/%s" % (domain, name), data, timeout=timeout,
+                     answer=False)
 
 
 def read_error(error):
@@ -213,6 +219,8 @@ def press_service(entity, state):
     if domain == "lock":
         current = (state or {}).get("state")
         return ("lock.unlock" if current in ("locked", "locking", "jammed") else "lock.lock"), data
+    if domain == "counter":
+        return "counter.increment", data
     if domain in READ_ONLY:
         return None
     return "homeassistant.toggle", data
@@ -386,8 +394,8 @@ class Plugin:
         self.poll_ready = threading.Condition(self.lock)
         self.work_ready = threading.Condition(self.lock)
         self.next_id = 1
-        self.tokens = {}  # base url -> token, learned from invokes and checks, in memory only
-        # key id -> {"entity", "base", "control", "shown", "retries"}
+        self.connection = None  # (base url, token), learned from invokes and checks, in memory only
+        # key id -> {"entity", "module", "shown", "retries"}
         self.keys = {}
         self.waiting = {}  # set_image id -> (key id, signature)
         self.wake = False
@@ -433,21 +441,29 @@ class Plugin:
     # --- Tokens ---
 
     def learn(self, base, params):
-        """Keeps the token an invoke or check carries, for this server's keys and input events."""
+        """Keeps the server and token an invoke or check carries, for the keys on screen and input events."""
         token = (params or {}).get("token")
-        if isinstance(token, str) and token:
-            with self.lock:
-                known = self.tokens.get(base) == token
-                self.tokens[base] = token
-            if not known:
-                self.refresh()
-            return token
+        if not isinstance(token, str) or not token:
+            return self.token_for(base)
         with self.lock:
-            return self.tokens.get(base)
+            changed = self.connection != (base, token)
+            if changed:
+                self.connection = (base, token)
+                self.latest.clear()
+                for entry in self.keys.values():
+                    entry["shown"] = None
+        if changed:
+            self.refresh()
+        return token
 
     def token_for(self, base):
+        """The token, only for the server it came with."""
         with self.lock:
-            return self.tokens.get(base)
+            return self.connection[1] if self.connection and self.connection[0] == base else None
+
+    def known_base(self):
+        with self.lock:
+            return self.connection[0] if self.connection else None
 
     # --- Messages from the app ---
 
@@ -477,8 +493,7 @@ class Plugin:
         params = message.get("params")
         control = message.get("control") if isinstance(message.get("control"), dict) else {}
         try:
-            entry = {"entity": entity_of(params), "base": base_url(params), "module": control.get("module"),
-                     "shown": None, "retries": 0}
+            entry = {"entity": entity_of(params), "module": control.get("module"), "shown": None, "retries": 0}
         except HomeAssistantError as error:
             self.log("a key cannot be drawn: %s" % error, once=True)
             return
@@ -547,17 +562,20 @@ class Plugin:
         direction = direction_of(gesture)
         if direction:
             kind = "turn"
-        elif gesture == "short_press" or (gesture == "pressed" and control.get("module") != DIAL_MODULE):
-            # The dial reports the raw pressed and released of a click and then short_press: act once, on that.
+        elif gesture == "short_press" or (gesture == "pressed" and control.get("module") == KNOB_MODULE):
+            # A knob's press, or the dial's click (it reports the raw pressed and released of a click and then
+            # short_press: act once, on that). A key's press is never an event that acts: a key bound by its Release
+            # would otherwise toggle twice, at the press and at the release.
             kind = "press"
         else:
             return  # a release, a long press
         try:
-            base, entity = base_url(params), entity_of(params)
+            entity = entity_of(params)
         except HomeAssistantError as error:
             self.log("ignored input: %s" % error, once=True)
             return
-        if self.token_for(base) is None:
+        base = self.known_base()
+        if base is None:
             self.log("press a key bound to Home Assistant once so the plugin gets the access token; until then "
                      "turning and input events do nothing", once=True)
             return
@@ -694,12 +712,12 @@ class Plugin:
     def faces(self):
         """The face of every (base, entity) with a key on screen, reading Home Assistant for each."""
         with self.lock:
-            wanted = sorted({(entry["base"], entry["entity"]) for entry in self.keys.values()})
+            wanted = sorted({entry["entity"] for entry in self.keys.values()})
+            base, token = self.connection or (None, None)
         faces = {}
-        for base, entity in wanted:
-            token = self.token_for(base)
+        for entity in wanted:
             if token is None:
-                faces[(base, entity)] = Face("connect", entity, "", "press once", "")
+                faces[entity] = Face("connect", entity, "", "press once", "")
                 continue
             try:
                 state = self.server.state(base, token, entity)
@@ -708,29 +726,29 @@ class Plugin:
                 text = str(error)
                 short = "token refused" if "401" in text else "no such entity" if "has no entity" in text \
                     else "offline"
-                faces[(base, entity)] = Face("error", entity, "", short, "")
+                faces[entity] = Face("error", entity, "", short, "")
                 continue
             self.remember(base, entity, state)
-            faces[(base, entity)] = face_of(entity, state)
+            faces[entity] = face_of(entity, state)
         return faces
 
     def poll_once(self):
         faces = self.faces()
         pictures = {}
         with self.lock:
-            wanted = {(entry["base"], entry["entity"], entry["module"] == DIAL_MODULE) for entry in self.keys.values()}
-        for base, entity, dial in sorted(wanted):
-            face = faces.get((base, entity))
+            wanted = {(entry["entity"], entry["module"] == DIAL_MODULE) for entry in self.keys.values()}
+        for entity, dial in sorted(wanted):
+            face = faces.get(entity)
             if face is None:
                 continue
             try:
-                pictures[(base, entity, dial)] = self.artist.image(face, dial=dial)
+                pictures[(entity, dial)] = self.artist.image(face, dial=dial)
             except Exception as error:
                 self.log("could not draw %s: %s" % (entity, error), once=True)
         with self.lock:
             due = []
             for key, entry in self.keys.items():
-                picture = pictures.get((entry["base"], entry["entity"], entry["module"] == DIAL_MODULE))
+                picture = pictures.get((entry["entity"], entry["module"] == DIAL_MODULE))
                 if picture is None or entry["shown"] == picture[0]:
                     continue
                 if entry["shown"] is not None:

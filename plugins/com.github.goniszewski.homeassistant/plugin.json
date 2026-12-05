@@ -12,7 +12,7 @@
       "image": true,
       "params": [
         { "id": "entity", "label": "Entity (such as light.desk)", "type": "text", "variables": true, "required": true },
-        { "id": "url", "label": "Home Assistant address", "type": "text", "required": true, "default": "http://homeassistant.local:8123" },
+        { "id": "url", "label": "Address, such as http://homeassistant.local:8123", "type": "text", "secret": true, "required": true },
         { "id": "token", "label": "Long-lived access token", "type": "text", "secret": true, "required": true },
         { "id": "step", "label": "Step per turn (%)", "type": "number", "min": 1, "max": 50, "default": 10 }
       ]
@@ -24,7 +24,7 @@
         { "id": "service", "label": "Service (such as light.turn_on)", "type": "text", "required": true },
         { "id": "entity", "label": "Entity (optional)", "type": "text", "variables": true },
         { "id": "data", "label": "Data as JSON (optional)", "type": "text", "variables": true },
-        { "id": "url", "label": "Home Assistant address", "type": "text", "required": true, "default": "http://homeassistant.local:8123" },
+        { "id": "url", "label": "Address, such as http://homeassistant.local:8123", "type": "text", "secret": true, "required": true },
         { "id": "token", "label": "Long-lived access token", "type": "text", "secret": true, "required": true }
       ]
     }
@@ -35,7 +35,7 @@
       "label": "Entity is on",
       "params": [
         { "id": "entity", "label": "Entity (such as light.desk)", "type": "text", "variables": true, "required": true },
-        { "id": "url", "label": "Home Assistant address", "type": "text", "required": true, "default": "http://homeassistant.local:8123" },
+        { "id": "url", "label": "Address, such as http://homeassistant.local:8123", "type": "text", "secret": true, "required": true },
         { "id": "token", "label": "Long-lived access token", "type": "text", "secret": true, "required": true }
       ]
     },
@@ -45,7 +45,7 @@
       "params": [
         { "id": "entity", "label": "Entity (such as sensor.door)", "type": "text", "variables": true, "required": true },
         { "id": "state", "label": "State (such as open)", "type": "text", "variables": true, "required": true },
-        { "id": "url", "label": "Home Assistant address", "type": "text", "required": true, "default": "http://homeassistant.local:8123" },
+        { "id": "url", "label": "Address, such as http://homeassistant.local:8123", "type": "text", "secret": true, "required": true },
         { "id": "token", "label": "Long-lived access token", "type": "text", "secret": true, "required": true }
       ]
     }

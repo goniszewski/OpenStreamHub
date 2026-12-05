@@ -23,6 +23,12 @@ An OpenStreamHub plugin that mutes your microphone and turns your camera on or o
 
 **Push to talk** (**On press: Talk while held**) unmutes while the key is held and mutes again when it is released, or when the key leaves the screen while held. It works on a key's **Press**, with the key drawn by this plugin. Anywhere else, such as a step of a multi-action, a knob's press, or the **Built-in animation** display mode, a press mutes or unmutes instead, since the release may never come.
 
+## Limits
+
+- **Zoom in English only.** The menu items are found by their English names, so with Zoom set to another language the plugin does not see the meeting: the Zoom choice fails and **Auto** falls back to the Mac's microphone.
+- **A muted Mac microphone stays muted** after OpenStreamHub or the plugin quits, since it is the Mac's own input volume. Press the key again, or raise the input volume in System Settings > Sound.
+- **Teams has no state**, so a Teams key cannot show or test whether you are muted, and only **Toggle** works with it (Mute, Unmute and push to talk fail with the reason).
+
 ## Install
 
 1. In OpenStreamHub, open **Settings > Plugins** and choose **Install…**. Pick this folder, `plugins/com.github.goniszewski.meetingmute`, in a copy of the repository (the release page's **Source code (zip)**, unzipped, has it). Review what it declares, then choose **Install and enable**.

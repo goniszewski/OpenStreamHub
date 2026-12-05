@@ -48,7 +48,7 @@ on run argv
 		-- One line per item: index, shortcut key, shortcut modifiers, name (tab separated).
 		set outLines to {"menu" & tab & found}
 		repeat with n from 1 to count of labels
-			set itemLine to (n as text) & tab & my plain(item n of chars) & tab & my plain(item n of mods) & tab & my plain(item n of labels)
+			set itemLine to (n as text) & tab & my asLine(item n of chars) & tab & my asLine(item n of mods) & tab & my asLine(item n of labels)
 			set end of outLines to itemLine
 		end repeat
 		set text item delimiters to linefeed
@@ -100,13 +100,13 @@ on isMeetingMenu(theMenu)
 		end try
 	end tell
 	repeat with n from 1 to count of chars
-		if my plain(item n of chars) is "A" and my plain(item n of mods) is "1" then return true
+		if my asLine(item n of chars) is "A" and my asLine(item n of mods) is "1" then return true
 	end repeat
 	return false
 end isMeetingMenu
 
 -- A value as one line of text: missing value (a separator, an item with no shortcut) is empty.
-on plain(theValue)
+on asLine(theValue)
 	if theValue is missing value then return ""
 	try
 		set text item delimiters to {tab, linefeed, return}
@@ -119,4 +119,4 @@ on plain(theValue)
 		set text item delimiters to ""
 		return ""
 	end try
-end plain
+end asLine

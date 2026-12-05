@@ -86,6 +86,7 @@ A plugin adds actions, if / else tests and key pictures of its own: a separate p
 
 - **[Now Playing](plugins/com.github.goniszewski.nowplaying)** (official): Apple Music and Spotify on one key, with the cover as its picture. Short press plays or pauses, long press goes back, double press skips.
 - **[Claude Code](plugins/com.github.goniszewski.claudecode)** (official): your Claude Code sessions on keys, working, waiting for you or done, and a context and cost meter. A press brings the session's terminal to the front and, if you turn it on, answers its permission prompt once you can see it.
+- **[Home Assistant](plugins/com.github.goniszewski.homeassistant)** (official): toggle lights, switches and other entities, run scenes and scripts, turn a knob for brightness or volume, and see each entity's state on its key.
 - **[Notify example](examples/plugins/com.example.notify)**: a small plugin to learn from, showing actions, input events, a condition and a drawn key.
 - **[Writing a plugin](docs/plugins.md)**: the manifest, the protocol and the limits.
 

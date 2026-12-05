@@ -526,6 +526,8 @@ struct Instance {
     image_rate: Window,
     /// Images refused by the rate limit since the last one taken, told in the log with the next one taken.
     dropped_images: u64,
+    /// Grows with every `secrets` message asked for, so only the newest one read is sent.
+    secrets_round: u64,
 }
 
 impl Instance {
@@ -554,6 +556,7 @@ impl Instance {
             dropped_events: 0,
             image_rate: Window::default(),
             dropped_images: 0,
+            secrets_round: 0,
         }
     }
 
@@ -1980,17 +1983,19 @@ impl PluginHost {
     /// may wait for the user. Called after its `welcome` and when one of its secrets is set or forgotten. A secret that
     /// cannot be read is left out, and the plugin's next press fails with the reason as before.
     pub fn send_secrets(&self, id: &str) {
-        let (conn, manifest) = {
-            let state = self.lock();
-            let Some(instance) = state.instances.get(id) else {
+        let (conn, manifest, round) = {
+            let mut state = self.lock();
+            let Some(instance) = state.instances.get_mut(id) else {
                 return;
             };
-            match (&instance.conn, &instance.manifest) {
+            let (conn, manifest) = match (&instance.conn, &instance.manifest) {
                 (Some(conn), Some(manifest)) if manifest.permissions.secrets_at_start => {
                     (Arc::clone(conn), manifest.clone())
                 }
                 _ => return,
-            }
+            };
+            instance.secrets_round += 1;
+            (conn, manifest, instance.secrets_round)
         };
         let (host, id) = (self.clone(), id.to_string());
         let _ = thread::Builder::new()
@@ -2002,13 +2007,17 @@ impl PluginHost {
                         values.insert(param.id.clone(), Value::String(value));
                     }
                 }
-                // Only to the connection the values were read for: a restarted plugin is sent its own.
-                let current = host
-                    .lock()
-                    .instances
-                    .get(&id)
-                    .and_then(|instance| instance.conn.clone())
-                    .is_some_and(|now| Arc::ptr_eq(&now, &conn));
+                // Only to the connection the values were read for (a restarted plugin is sent its own), and only the
+                // newest read: one asked for later (a secret changed meanwhile) wins, even if this read ends last.
+                // Checked and queued under the lock, so a newer read cannot queue its message in between.
+                let state = host.lock();
+                let current = state.instances.get(&id).is_some_and(|instance| {
+                    instance.secrets_round == round
+                        && instance
+                            .conn
+                            .as_ref()
+                            .is_some_and(|now| Arc::ptr_eq(now, &conn))
+                });
                 if !current || host.0.stopped.load(Ordering::SeqCst) {
                     return;
                 }
@@ -2016,6 +2025,7 @@ impl PluginHost {
                     host.0.secrets.disclosed(&id, value);
                 }
                 let _ = conn.send(&json!({"type":"secrets","values":values}));
+                drop(state);
             });
     }
 

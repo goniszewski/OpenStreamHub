@@ -792,9 +792,10 @@ class Plugin:
 
     def watch_prompts(self, sessions):
         """Looks at the terminal of each waiting session the keys show: once its prompt is gone (answered in the
-        terminal), the session is shown working until the next hook says otherwise."""
+        terminal), the session is shown working until the next hook says otherwise. Only Claude Code's prompt is
+        known, so another agent's session stays waiting until its own next hook."""
         for session in sessions:
-            if session.state != "waiting" or Terminals.where(session) is None:
+            if session.agent != "claude" or session.state != "waiting" or Terminals.where(session) is None:
                 continue
             try:
                 look = self.terminals.look(session)

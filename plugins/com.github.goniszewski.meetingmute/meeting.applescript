@@ -1,7 +1,8 @@
 -- Reads and drives meetings for the Meeting Mute plugin. Run as: osascript meeting.applescript <command> [<argument>]
--- zoom-menu         the names of the items in Zoom's Meeting menu, one per line, or "no_meeting" (Zoom is running:
---                   the plugin checks with pgrep first, so this never starts it)
--- zoom-click <name> clicks that item of Zoom's Meeting menu
+-- zoom-menu [<n>]   Zoom's meeting menu, found by its shortcuts in any language: "menu<TAB><index>", then one line
+--                   per item, "<index><TAB><key><TAB><modifiers><TAB><name>"; or "no_meeting" (Zoom is running:
+--                   the plugin checks with pgrep first, so this never starts it). <n>: the index found last time
+-- zoom-click <m> <i> clicks item <i> of menu bar item <m> of Zoom
 -- input-volume      the Mac's input volume, 0 to 100, or "none" when the input device has no volume
 -- set-input <n>     sets the Mac's input volume
 -- teams-key <key>   brings Microsoft Teams to the front, sends Command-Shift-<key>, and gives the front back
@@ -9,20 +10,54 @@
 on run argv
 	set verb to item 1 of argv
 	if verb is "zoom-menu" then
+		-- The meeting menu is found by its shortcuts (Command-Shift-A for audio, Command-Shift-V for video), so it
+		-- is found whatever language Zoom is in. A known index (argument 2) is tried first, then "Meeting".
 		tell application "System Events"
 			tell application process "zoom.us"
-				if not (exists menu bar item "Meeting" of menu bar 1) then return "no_meeting"
-				set labels to name of every menu item of menu 1 of menu bar item "Meeting" of menu bar 1
+				set found to 0
+				set barCount to count of menu bar items of menu bar 1
+				if (count of argv) > 1 then
+					set hint to (item 2 of argv) as integer
+					if hint > 1 and hint is not greater than barCount then
+						if my isMeetingMenu(menu 1 of menu bar item hint of menu bar 1) then set found to hint
+					end if
+				end if
+				if found is 0 and (exists menu bar item "Meeting" of menu bar 1) then
+					repeat with n from 2 to barCount
+						if name of menu bar item n of menu bar 1 is "Meeting" then
+							set found to n
+							exit repeat
+						end if
+					end repeat
+				end if
+				if found is 0 then
+					repeat with n from 2 to barCount
+						if my isMeetingMenu(menu 1 of menu bar item n of menu bar 1) then
+							set found to n
+							exit repeat
+						end if
+					end repeat
+				end if
+				if found is 0 then return "no_meeting"
+				set theMenu to menu 1 of menu bar item found of menu bar 1
+				set labels to name of every menu item of theMenu
+				set chars to value of attribute "AXMenuItemCmdChar" of every menu item of theMenu
+				set mods to value of attribute "AXMenuItemCmdModifiers" of every menu item of theMenu
 			end tell
 		end tell
+		-- One line per item: index, shortcut key, shortcut modifiers, name (tab separated).
+		set rows to {"menu" & tab & found}
+		repeat with n from 1 to count of labels
+			set rows to rows & {(n as text) & tab & my plain(item n of chars) & tab & my plain(item n of mods) & tab & my plain(item n of labels)}
+		end repeat
 		set text item delimiters to linefeed
-		set joined to labels as text
+		set joined to rows as text
 		set text item delimiters to ""
 		return joined
 	else if verb is "zoom-click" then
 		tell application "System Events"
 			tell application process "zoom.us"
-				click menu item (item 2 of argv) of menu 1 of menu bar item "Meeting" of menu bar 1
+				click menu item ((item 3 of argv) as integer) of menu 1 of menu bar item ((item 2 of argv) as integer) of menu bar 1
 			end tell
 		end tell
 		return "ok"
@@ -52,3 +87,35 @@ on run argv
 	end if
 	error "unknown command " & verb
 end run
+
+-- Whether a menu has Zoom's Command-Shift-A (audio) item.
+on isMeetingMenu(theMenu)
+	tell application "System Events"
+		try
+			set chars to value of attribute "AXMenuItemCmdChar" of every menu item of theMenu
+			set mods to value of attribute "AXMenuItemCmdModifiers" of every menu item of theMenu
+		on error
+			return false
+		end try
+	end tell
+	repeat with n from 1 to count of chars
+		if my plain(item n of chars) is "A" and my plain(item n of mods) is "1" then return true
+	end repeat
+	return false
+end isMeetingMenu
+
+-- A value as one line of text: missing value (a separator, an item with no shortcut) is empty.
+on plain(theValue)
+	if theValue is missing value then return ""
+	try
+		set text item delimiters to {tab, linefeed, return}
+		set parts to text items of (theValue as text)
+		set text item delimiters to " "
+		set joined to parts as text
+		set text item delimiters to ""
+		return joined
+	on error
+		set text item delimiters to ""
+		return ""
+	end try
+end plain

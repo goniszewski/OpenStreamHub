@@ -37,11 +37,15 @@ class FakeMac:
         self.denied = False
 
     def menu(self):
-        items = ["Fullscreen", "Keep on top"]
+        """(shortcut key, modifiers, name) of each item; 1 is Command and Shift."""
+        items = [("f", "1", "Fullscreen"), ("", "", ""), ("", "", "Keep on top")]
         if self.audio:
-            items.append("Unmute audio" if self.muted else "Mute audio")
-        items.append("Stop video" if self.video else "Start video")
+            items.append(("A", "1", "Unmute audio" if self.muted else "Mute audio"))
+        items.append(("V", "1", "Stop video" if self.video else "Start video"))
         return items
+
+    def listing(self):
+        return "menu\t5\n" + "".join("%d\t%s\t%s\t%s\n" % ((n + 1,) + item) for n, item in enumerate(self.menu()))
 
     def __call__(self, command, **_):
         if command[0] == plugin.PGREP:
@@ -53,12 +57,13 @@ class FakeMac:
                                   "access. (-1719)")
         verb = args[0]
         if verb == "zoom-menu":
-            return Done(stdout="\n".join(self.menu()) + "\n" if self.in_meeting else "no_meeting\n")
+            return Done(stdout=self.listing() if self.in_meeting else "no_meeting\n")
         if verb == "zoom-click":
-            name = args[1].lower()
-            if name in ("mute audio", "unmute audio"):
+            assert args[1] == "5", args
+            key, _, _ = self.menu()[int(args[2]) - 1]
+            if key == "A":
                 self.muted = not self.muted
-            elif name in ("start video", "stop video"):
+            elif key == "V":
                 self.video = not self.video
             return Done(stdout="ok\n")
         if verb == "input-volume":
@@ -112,10 +117,45 @@ class MacTests(unittest.TestCase):
 
     def test_zoom_menu_names_are_matched_in_any_case(self):
         self.fake.processes.add("zoom.us")
-        self.fake.menu = lambda: ["Mute Audio", "Start Video"]
+        self.fake.menu = lambda: [("A", "1", "Mute Audio"), ("V", "1", "Start Video")]
         self.assertEqual(self.mac.zoom(), plugin.Status("zoom", True, False, False))
         self.mac.set_mic("zoom", True)
-        self.assertEqual(self.fake.calls[-1], ["zoom-click", "Mute Audio"])
+        self.assertEqual(self.fake.calls[-1], ["zoom-click", "5", "1"])
+
+    def test_zoom_in_another_language_toggles_by_shortcut_but_cannot_tell_the_state(self):
+        self.fake.processes.add("zoom.us")
+        polish = {"A": "Wycisz", "V": "Uruchom wideo"}
+        self.fake.menu = lambda: [("", "", "Pełny ekran"), ("A", "1", polish["A"]), ("V", "1", polish["V"])]
+        self.assertEqual(self.mac.zoom(), plugin.Status("zoom", True, None, None))
+        self.mac.set_mic("zoom", None)
+        self.assertEqual(self.fake.calls[-1], ["zoom-click", "5", "2"])
+        self.assertTrue(self.fake.muted)
+        self.mac.toggle_camera("zoom")
+        self.assertTrue(self.fake.video)
+        with self.assertRaisesRegex(plugin.MeetingError, "not in English"):
+            self.mac.set_mic("zoom", True)
+
+    def test_auto_mutes_the_macs_microphone_when_zoom_cannot_say_whether_you_are_muted(self):
+        self.fake.processes.add("zoom.us")
+        self.fake.menu = lambda: [("A", "1", "Wycisz"), ("V", "1", "Uruchom wideo")]
+        self.mac.set_mic("auto", True)
+        self.assertEqual(self.fake.level, 0)
+        self.assertFalse(self.fake.muted)
+        self.mac.set_mic("auto", None)  # a toggle still goes to Zoom
+        self.assertTrue(self.fake.muted)
+
+    def test_zoom_with_changed_shortcuts_falls_back_to_the_english_names(self):
+        self.fake.processes.add("zoom.us")
+        self.fake.menu = lambda: [("M", "0", "Mute audio"), ("", "", "Start video")]
+        self.assertEqual(self.mac.zoom(), plugin.Status("zoom", True, False, False))
+        self.mac.set_mic("zoom", True)
+        self.assertEqual(self.fake.calls[-1], ["zoom-click", "5", "1"])
+
+    def test_the_menu_found_is_asked_for_first_next_time(self):
+        self.fake.processes.add("zoom.us")
+        self.mac.zoom()
+        self.mac.zoom()
+        self.assertEqual([call for call in self.fake.calls if call[0] == "zoom-menu"], [["zoom-menu"], ["zoom-menu", "5"]])
 
     def test_zoom_mute_unmute_and_toggle(self):
         self.fake.processes.add("zoom.us")

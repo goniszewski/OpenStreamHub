@@ -2,7 +2,8 @@
 only the Python standard library.
 
 Action "mic": mutes or unmutes, or talks while the key is held (push to talk). Its key shows whether you are muted.
-- Zoom: clicks Mute audio / Unmute audio in Zoom's Meeting menu, which also tells whether you are muted.
+- Zoom: clicks Mute audio / Unmute audio in Zoom's meeting menu, found by its shortcut (Command-Shift-A) so any
+  language works. The item's English name also tells whether you are muted; in another language only toggling works.
 - The Mac's microphone: sets the input volume to 0 and back, which silences the microphone for every app (Google
   Meet, Teams, Discord, a browser), though the app's own mute button does not change.
 - Microsoft Teams: sends Teams its Command-Shift-M shortcut, bringing Teams to the front for a moment. Teams says
@@ -84,12 +85,53 @@ def explain(stderr):
     return text[-300:] or "the script failed"
 
 
+
+class ZoomMenu:
+    """Zoom's meeting menu as meeting.applescript lists it. Its audio and video items are found by their shortcuts
+    (Command-Shift-A and Command-Shift-V), so any language works for a toggle; by their English names when the
+    shortcuts were changed. Whether you are muted, or the camera is on, is read from the English names only."""
+
+    SHORTCUTS = {"audio": "a", "video": "v"}
+    NAMES = {"audio": {"mute audio": False, "unmute audio": True}, "video": {"start video": False, "stop video": True}}
+
+    def __init__(self, index, items):
+        self.index = index
+        self.items = items  # (index, key, modifiers, name)
+
+    @classmethod
+    def parse(cls, text):
+        lines = text.splitlines()
+        head = lines[0].split("\t") if lines else []
+        if len(head) != 2 or head[0] != "menu" or not head[1].isdigit():
+            raise MeetingError("Zoom's menu could not be read")
+        items = []
+        for line in lines[1:]:
+            parts = line.split("\t", 3)
+            if len(parts) == 4 and parts[0].isdigit():
+                items.append((int(parts[0]), parts[1].strip().lower(), parts[2].strip(), parts[3].strip()))
+        return cls(int(head[1]), items)
+
+    def item(self, kind):
+        for item in self.items:
+            if item[1] == self.SHORTCUTS[kind] and item[2] == "1":  # 1: Command and Shift
+                return item
+        for item in self.items:
+            if item[3].lower() in self.NAMES[kind]:
+                return item
+        return None
+
+    def state(self, kind):
+        item = self.item(kind)
+        return None if item is None else self.NAMES[kind].get(item[3].lower())
+
+
 class Mac:
     """Reads and drives Zoom, Teams and the input volume. `run` is subprocess.run, replaced in tests."""
 
     def __init__(self, folder, run=subprocess.run):
         self.folder = folder
         self.run = run
+        self.zoom_index = None  # where Zoom's meeting menu was last found
 
     def running(self, process):
         try:
@@ -112,32 +154,42 @@ class Mac:
     # --- Zoom ---
 
     def zoom_menu(self, timeout=SCRIPT_SECONDS):
-        """Zoom's Meeting menu items by lower-case name, or None when Zoom is not in a meeting."""
+        """Zoom's meeting menu, or None when Zoom is not in a meeting. It is found by its shortcuts, so Zoom may be in
+        any language; the index of the menu found is passed back next time, which skips the search."""
         if not self.running(ZOOM_PROCESS):
             return None
-        text = self.script("zoom-menu", timeout=timeout)
+        args = ["zoom-menu"] + ([str(self.zoom_index)] if self.zoom_index else [])
+        text = self.script(*args, timeout=timeout)
         if text == "no_meeting":
             return None
-        return {line.strip().lower(): line.strip() for line in text.splitlines() if line.strip()}
+        return ZoomMenu.parse(text)
 
     def zoom(self, timeout=SCRIPT_SECONDS):
         menu = self.zoom_menu(timeout)
         if menu is None:
             return Status("zoom", False, None, None)
-        muted = True if "unmute audio" in menu else False if "mute audio" in menu else None
-        camera = True if "stop video" in menu else False if "start video" in menu else None
-        return Status("zoom", True, muted, camera)
+        self.zoom_index = menu.index
+        return Status("zoom", True, menu.state("audio"), menu.state("video"))
 
-    def zoom_click(self, wanted):
-        """Clicks the first of the wanted items (lower case) the Meeting menu has. False when it has none."""
+    def zoom_click(self, kind, wanted=None):
+        """Clicks Zoom's audio or video item: always, or, with `wanted` (True: muted or camera on), only when it is not
+        already so. False when the menu has no such item."""
         menu = self.zoom_menu()
         if menu is None:
             raise MeetingError("Zoom is not in a meeting")
-        for name in wanted:
-            if name in menu:
-                self.script("zoom-click", menu[name])
-                return True
-        return False
+        self.zoom_index = menu.index
+        item = menu.item(kind)
+        if item is None:
+            return False
+        if wanted is not None:
+            state = menu.state(kind)
+            if state is None:
+                raise MeetingError("Zoom's menu is not in English, so the plugin cannot tell whether %s; use On press: "
+                                   "Toggle" % ("you are muted" if kind == "audio" else "the camera is on"))
+            if state == wanted:
+                return True  # already as wanted: nothing to click
+        self.script("zoom-click", str(menu.index), str(item[0]))
+        return True
 
     # --- The Mac's microphone ---
 
@@ -198,15 +250,17 @@ class Mac:
             return self.system(timeout)
         return self.teams()
 
-    def mic_target(self, app):
-        """The app "auto" stands for now: Zoom while it is in a meeting, else the Mac's microphone."""
+    def mic_target(self, app, direction=False):
+        """The app "auto" stands for now: Zoom while it is in a meeting, else the Mac's microphone. With `direction`
+        (a mute or an unmute, not a toggle), Zoom only if it says whether you are muted, which needs it in English."""
         if app == "auto":
-            return "zoom" if self.zoom().meeting else "system"
+            zoom = self.zoom()
+            return "zoom" if zoom.meeting and (not direction or zoom.muted is not None) else "system"
         return app
 
     def set_mic(self, app, mute):
         """mute: True mutes, False unmutes, None toggles."""
-        app = self.mic_target(app)
+        app = self.mic_target(app, mute is not None)
         if app == "teams":
             if mute is not None:
                 raise MeetingError("Teams can only toggle: it does not say whether you are muted")
@@ -217,18 +271,14 @@ class Mac:
                 mute = self.input_level() > 0
             self.system_mute(mute)
             return
-        if mute is None:
-            if not self.zoom_click(["mute audio", "unmute audio"]):
-                raise MeetingError("Zoom's Meeting menu has no Mute audio item (no audio joined?)")
-            return
-        # Already as wanted: nothing to click.
-        self.zoom_click(["mute audio"] if mute else ["unmute audio"])
+        if not self.zoom_click("audio", mute):
+            raise MeetingError("Zoom's Meeting menu has no Mute audio item (no audio joined?)")
 
     def toggle_camera(self, app):
         if app == "teams":
             self.teams_key("o")
             return
-        if not self.zoom_click(["stop video", "start video"]):
+        if not self.zoom_click("video"):
             raise MeetingError("Zoom's Meeting menu has no Start video item")
 
 
@@ -426,7 +476,7 @@ class Plugin:
     def talk(self, control, app):
         """Unmutes for push to talk, keeping the app it unmuted, so the release mutes that same one even if "auto"
         would pick another by then (a Zoom meeting started while the key was held)."""
-        target = self.mac.mic_target(app)
+        target = self.mac.mic_target(app, True)
         self.mac.set_mic(target, False)
         with self.lock:
             self.held[control] = target

@@ -22,6 +22,7 @@ export const demos: readonly Demo[] = [
   { id: 'memory', name: 'demos.memory.name', description: 'demos.memory.description', modules: ['m4315'] },
   { id: 'safe-cracker', name: 'demos.safe.name', description: 'demos.safe.description', modules: ['m4315'], turns: ['m131e', 'm003k', 'm032le'], uses: 'demos.safe.uses', mayUse: 'demos.safe.mayUse' },
   { id: 'beat-machine', name: 'demos.beat.name', description: 'demos.beat.description', modules: ['m4315'], turns: ['m005s', 'm003k', 'm032le', 'm131e'], uses: 'demos.beat.uses', mayUse: 'demos.beat.mayUse' },
+  { id: 'simon', name: 'demos.simon.name', description: 'demos.simon.description', modules: ['m4315'] },
   { id: 'display-speed', name: 'demos.speed.name', description: 'demos.speed.description', modules: ['m4315'] },
 ];
 

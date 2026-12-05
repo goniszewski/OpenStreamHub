@@ -10,6 +10,7 @@ import { WhackScreen } from './demos/WhackScreen';
 import { MemoryScreen } from './demos/MemoryScreen';
 import { SafeScreen } from './demos/SafeScreen';
 import { BeatScreen } from './demos/BeatScreen';
+import { SimonScreen } from './demos/SimonScreen';
 import { useT } from './i18n-react';
 
 type Ended = DemoEnd | { reason: 'start-failed'; error: string };
@@ -37,6 +38,8 @@ export function DemosPage({ desktop, devices, runtime }: { desktop: boolean; dev
         ? <MemoryScreen runtime={runtime} pathHex={playing.pathHex} onEnd={ended} />
       : playing.demo === 'safe-cracker'
         ? <SafeScreen runtime={runtime} pathHex={playing.pathHex} turns={playing.turns} onEnd={ended} />
+      : playing.demo === 'simon'
+        ? <SimonScreen runtime={runtime} pathHex={playing.pathHex} onEnd={ended} />
       : playing.demo === 'beat-machine'
         ? <BeatScreen runtime={runtime} pathHex={playing.pathHex} turns={playing.turns} onEnd={ended} />
         : <TicTacToeScreen runtime={runtime} pathHex={playing.pathHex} onEnd={ended} />}

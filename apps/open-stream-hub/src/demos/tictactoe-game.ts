@@ -55,7 +55,7 @@ export function press(game: Game, key: number, random: () => number = Math.rando
 // The computer opens a game in which it plays X.
 export const start = (game: Game, random: () => number = Math.random): Game => reply(game, random);
 
-export type Tone = 'empty' | 'x' | 'o' | 'win' | 'last' | 'button' | 'score' | 'blank' | 'fill' | 'mole' | 'hit' | 'miss' | 'value' | 'label' | 'action';
+export type Tone = 'empty' | 'x' | 'o' | 'win' | 'last' | 'button' | 'score' | 'blank' | 'fill' | 'mole' | 'hit' | 'miss' | 'value' | 'label' | 'action' | 'wrong';
 // `colour` is the whole key's colour for a 'fill' tile.
 // `colour` fills a 'fill' or 'value' tile; `label` is a score tile's caption when it is not a mark; `arrow` marks the
 // way a press on the key moves things, in its top-left corner.

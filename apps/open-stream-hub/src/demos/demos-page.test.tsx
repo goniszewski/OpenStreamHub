@@ -9,6 +9,9 @@ import { DemoKeys } from './DemoKeys';
 import { SpeedTestScreen } from './SpeedTestScreen';
 import { TwofoldScreen } from './TwofoldScreen';
 import { WhackScreen } from './WhackScreen';
+import { MemoryScreen } from './MemoryScreen';
+import { SafeScreen } from './SafeScreen';
+import { BeatScreen } from './BeatScreen';
 
 describe('DemoKeys', () => {
   it('shows the 15-key module with each key\'s picture and a name for every key', () => {
@@ -59,7 +62,55 @@ describe('TwofoldScreen', () => {
   });
 });
 
+describe('MemoryScreen', () => {
+  it('shows the cards face down, the moves and how to play', () => {
+    const runtime = { getPhase: () => 'idle', start: () => new Promise(() => {}), end: async () => {} } as unknown as DemoRuntime;
+    const markup = renderToStaticMarkup(<MemoryScreen runtime={runtime} pathHex="ab" onEnd={() => {}} />);
+    expect(markup).toContain('Memory match');
+    expect(markup).toContain('Press a key to turn a card');
+    expect(markup).toMatch(/Moves 0/);
+    expect(markup).toContain('>New game<');
+    expect(markup).toContain('>Exit<');
+    expect(markup.match(/image-control key-display demo-key/g)).toHaveLength(15);
+  });
+});
+
+describe('SafeScreen', () => {
+  it('asks for the first number and offers a new safe', () => {
+    const runtime = { getPhase: () => 'idle', start: () => new Promise(() => {}), end: async () => {}, another: () => runtime } as unknown as DemoRuntime;
+    const markup = renderToStaticMarkup(<SafeScreen runtime={runtime} pathHex="ab" onEnd={() => {}} />);
+    expect(markup).toContain('Safe-cracker');
+    expect(markup).toContain('Find number 1 of 3');
+    expect(markup).toContain('>New safe<');
+    expect(markup).toContain('arrow keys');
+    expect(markup.match(/image-control key-display demo-key/g)).toHaveLength(15);
+  });
+});
+
+describe('BeatScreen', () => {
+  it('starts stopped at 120 BPM and offers Play, the starter beat and Exit', () => {
+    const runtime = { getPhase: () => 'idle', start: () => new Promise(() => {}), end: async () => {}, another: () => runtime } as unknown as DemoRuntime;
+    const markup = renderToStaticMarkup(<BeatScreen runtime={runtime} pathHex="ab" onEnd={() => {}} />);
+    expect(markup).toContain('Beat machine');
+    expect(markup).toContain('Rows are kick, snare and hi-hat');
+    expect(markup).toContain('>Play<');
+    expect(markup).toContain('>Starter beat<');
+    expect(markup).toContain('>Exit<');
+    expect(markup.match(/image-control key-display demo-key/g)).toHaveLength(15);
+  });
+});
+
 describe('DemosPage', () => {
+  it('lists the new demos and words what their extra module does', () => {
+    const runtime = {} as DemoRuntime;
+    const alone = renderToStaticMarkup(<DemosPage desktop devices={[{ module: 'm4315', path_hex: 'ab' }]} runtime={runtime} />);
+    expect(alone).toContain('Memory match');
+    expect(alone).toContain('A Dial module or 3-knob module or Roller module, when connected, turns the lock.');
+    expect(alone).toContain('faders mix the drums');
+    const faders = renderToStaticMarkup(<DemosPage desktop devices={[{ module: 'm4315', path_hex: 'ab' }, { module: 'm005s', path_hex: 'ef' }, { module: 'm131e', path_hex: 'cd' }]} runtime={runtime} />);
+    expect(faders).toContain('The 5-fader module joins in while it plays.');
+    expect(faders).toContain('The Dial module turns the lock too');
+  });
   it('lists Twofold on the keys and names the module whose turns also move', () => {
     const runtime = {} as DemoRuntime;
     const alone = renderToStaticMarkup(<DemosPage desktop devices={[{ module: 'm4315', path_hex: 'ab' }]} runtime={runtime} />);

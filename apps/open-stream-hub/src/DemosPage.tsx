@@ -7,6 +7,9 @@ import { TicTacToeScreen } from './demos/TicTacToeScreen';
 import { TwofoldScreen } from './demos/TwofoldScreen';
 import type { TurnModule } from './demos/TwofoldScreen';
 import { WhackScreen } from './demos/WhackScreen';
+import { MemoryScreen } from './demos/MemoryScreen';
+import { SafeScreen } from './demos/SafeScreen';
+import { BeatScreen } from './demos/BeatScreen';
 import { useT } from './i18n-react';
 
 type Ended = DemoEnd | { reason: 'start-failed'; error: string };
@@ -30,6 +33,12 @@ export function DemosPage({ desktop, devices, runtime }: { desktop: boolean; dev
         ? <TwofoldScreen runtime={runtime} pathHex={playing.pathHex} turns={playing.turns} onEnd={ended} />
       : playing.demo === 'whack-a-mole'
         ? <WhackScreen runtime={runtime} pathHex={playing.pathHex} onEnd={ended} />
+      : playing.demo === 'memory'
+        ? <MemoryScreen runtime={runtime} pathHex={playing.pathHex} onEnd={ended} />
+      : playing.demo === 'safe-cracker'
+        ? <SafeScreen runtime={runtime} pathHex={playing.pathHex} turns={playing.turns} onEnd={ended} />
+      : playing.demo === 'beat-machine'
+        ? <BeatScreen runtime={runtime} pathHex={playing.pathHex} turns={playing.turns} onEnd={ended} />
         : <TicTacToeScreen runtime={runtime} pathHex={playing.pathHex} onEnd={ended} />}
   </section>;
   return <section className="page-content demos-page">
@@ -58,7 +67,7 @@ export function DemosPage({ desktop, devices, runtime }: { desktop: boolean; dev
             })}
           </ul>
           <p className="fine-print">{missing ? t('demos.needsMissingSome', { modules: names, missing }) : t('demos.needsAll', { modules: names })}</p>
-          {demo.turns && <p className="fine-print">{turns ? t('demos.turnsWith', { module: t(turns.name) }) : t('demos.turnsOptional', { modules: demo.turns.map(module => t(demoModuleName[module])).join(t('demos.or')) })}</p>}
+          {demo.turns && <p className="fine-print">{turns ? t(demo.uses ?? 'demos.turnsWith', { module: t(turns.name) }) : t(demo.mayUse ?? 'demos.turnsOptional', { modules: demo.turns.map(module => t(demoModuleName[module])).join(t('demos.or')) })}</p>}
           <button className="button" disabled={!playable} onClick={() => { setNotice(null); setPlaying({ demo: demo.id, pathHex: device!.path_hex!, ...(turns ? { turns } : {}) }); }}>{t('demos.play')}</button>
         </section>;
       })}

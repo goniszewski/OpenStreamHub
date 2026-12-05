@@ -46,6 +46,18 @@ describe('DemoRuntime', () => {
     expect(keys).toEqual([1]);
   });
 
+  it('passes fader positions on as 0 to 100, and drops ones it cannot read', async () => {
+    const { runtime, handlers } = setup();
+    const positions: [number, number][] = [];
+    await runtime.start('AB', () => {}, () => {}, undefined, false, (control, percent) => positions.push([control, percent]));
+    const fader = (control: number, value: unknown) => handlers['demo://record']({ payload: { service_id: 'service:ab', record: { type: 'event', event: { control, gesture: 'position_changed', value } } } });
+    fader(2, { type: 'position', raw: 512, maximum: 1023 });
+    fader(0, { type: 'position', raw: 2000, maximum: 1000 });
+    fader(1, { type: 'position', raw: 5, maximum: 0 });
+    fader(1, undefined);
+    expect(positions).toEqual([[2, 50], [0, 100]]);
+  });
+
   it('makes another runtime for a second module, with its own run', async () => {
     const { runtime, commands, calls } = setup();
     const second = runtime.another();

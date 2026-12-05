@@ -4,7 +4,8 @@ export type DemoModule = 'm4315' | 'm131e' | 'm003k' | 'm005s' | 'm032le';
 
 // A demo names every module it needs; each shows as a tag on its card.
 // `turns` lists modules a demo also uses when one is connected (the first that is), though it does not need them.
-export type Demo = { id: string; name: MessageKey; description: MessageKey; modules: readonly DemoModule[]; turns?: readonly DemoModule[] };
+// `uses` and `mayUse` word what the extra module does (they default to making moves, as in Twofold).
+export type Demo = { id: string; name: MessageKey; description: MessageKey; modules: readonly DemoModule[]; turns?: readonly DemoModule[]; uses?: MessageKey; mayUse?: MessageKey };
 
 export const demoModuleName: Record<DemoModule, MessageKey> = {
   m4315: 'demos.module.keypad',
@@ -18,6 +19,9 @@ export const demos: readonly Demo[] = [
   { id: 'tic-tac-toe', name: 'demos.ticTacToe.name', description: 'demos.ticTacToe.description', modules: ['m4315'] },
   { id: 'twofold', name: 'demos.twofold.name', description: 'demos.twofold.description', modules: ['m4315'], turns: ['m032le', 'm003k'] },
   { id: 'whack-a-mole', name: 'demos.whack.name', description: 'demos.whack.description', modules: ['m4315'] },
+  { id: 'memory', name: 'demos.memory.name', description: 'demos.memory.description', modules: ['m4315'] },
+  { id: 'safe-cracker', name: 'demos.safe.name', description: 'demos.safe.description', modules: ['m4315'], turns: ['m131e', 'm003k', 'm032le'], uses: 'demos.safe.uses', mayUse: 'demos.safe.mayUse' },
+  { id: 'beat-machine', name: 'demos.beat.name', description: 'demos.beat.description', modules: ['m4315'], turns: ['m005s', 'm003k', 'm032le', 'm131e'], uses: 'demos.beat.uses', mayUse: 'demos.beat.mayUse' },
   { id: 'display-speed', name: 'demos.speed.name', description: 'demos.speed.description', modules: ['m4315'] },
 ];
 

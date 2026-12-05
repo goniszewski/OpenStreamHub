@@ -11,13 +11,17 @@ name: CI
 # It does not run on pushes to master. Run everything by hand from
 # Actions -> CI -> Run workflow, which also adds the Intel compile check
 # (covered otherwise by the release workflow's per-arch bundles).
+#
+# PAUSED (December 2026): the Actions budget is used up, so CI runs only by
+# hand, and the same checks are run locally before a merge. To turn pull
+# request runs back on, uncomment the pull_request trigger below.
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "LICENSE*"
+  # pull_request:
+  #   types: [opened, synchronize, reopened, ready_for_review]
+  #   paths-ignore:
+  #     - "**/*.md"
+  #     - "docs/**"
+  #     - "LICENSE*"
   workflow_dispatch:
 
 permissions:

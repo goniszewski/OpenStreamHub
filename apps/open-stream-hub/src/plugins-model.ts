@@ -22,7 +22,7 @@ export interface PluginManifestCondition { id: string; label: string; params?: P
 export interface PluginManifest {
   schema: number; id: string; name: string; version: string; command: string[]; actions?: PluginManifestAction[];
   conditions?: PluginManifestCondition[];
-  permissions?: { network?: string[]; variables?: string[]; programs?: boolean };
+  permissions?: { network?: string[]; variables?: string[]; programs?: boolean; secrets_at_start?: boolean };
 }
 export type PluginState = 'running' | 'starting' | 'restarting' | 'stopped' | 'unusable' | 'not_enabled';
 export interface PluginStatus { id: string; state: PluginState; error?: string; logs: string[]; dropped_logs: number }

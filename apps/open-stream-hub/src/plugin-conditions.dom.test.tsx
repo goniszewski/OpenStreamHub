@@ -141,6 +141,15 @@ describe('the first-enable dialog with conditions', () => {
     expect(text).toContain('Secrets it uses: Token.');
   });
 
+  it('says when a plugin gets its secrets at start, and only then', () => {
+    view = render(<PluginEnableDialog open manifest={checkingLights} folder="/plugins/com.example.lights" onCancel={() => {}} onEnable={() => {}} />);
+    expect(view.$('dialog').textContent).not.toContain('Gets its secrets when it starts');
+    view.unmount();
+    const atStart = { ...checkingLights, permissions: { ...checkingLights.permissions, secrets_at_start: true } };
+    view = render(<PluginEnableDialog open manifest={atStart} folder="/plugins/com.example.lights" onCancel={() => {}} onEnable={() => {}} />);
+    expect(view.$$('.plugin-enable-permissions > li').map(item => item.textContent)).toContain('Gets its secrets when it starts, not only when a key is pressed, so its keys can show live state at once.');
+  });
+
   it('shows a plugin that has only conditions without an empty actions list', () => {
     view = render(<PluginEnableDialog open manifest={meetings} folder="/plugins/com.example.meetings" onCancel={() => {}} onEnable={() => {}} />);
     expect(view.container.querySelector('.plugin-enable-actions')).toBeNull();

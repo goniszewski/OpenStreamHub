@@ -407,12 +407,43 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(self.plugin.token_for(BASE), "new-token")
 
 
+    def test_secrets_sent_at_start_show_the_state_without_a_press(self):
+        self.plugin.handle({"type": "appear", "key": "k1", "action": "entity", "params": {"entity": "light.desk"},
+                            "control": {"module": "m4315", "index": 0}})
+        self.plugin.handle({"type": "secrets", "values": {"url": BASE + "/", "token": "secret-token"}})
+        self.plugin.poll_once()
+        images = [message for message in self.sent if message["type"] == "set_image"]
+        self.assertEqual(images[-1]["image"], "IMG:on:")
+        self.assertEqual(self.open.requests[-1][3], "Bearer secret-token")
+        # A turn works at once too.
+        self.plugin.handle({"type": "event", "action": "entity", "params": {"entity": "light.desk"},
+                            "gesture": "clockwise", "control": {"module": "m003k", "index": 0}})
+        drain(self.plugin)
+        self.assertEqual(self.open.calls()[-1][0], "/api/services/light/turn_on")
+
+    def test_secrets_without_a_token_or_address_forget_the_server_and_ask_for_set_up(self):
+        self.plugin.learn(BASE, {"token": "secret-token"})
+        self.plugin.handle({"type": "appear", "key": "k1", "action": "entity", "params": {"entity": "light.desk"},
+                            "control": {"module": "m4315", "index": 0}})
+        for values in ({"url": BASE}, {"token": "t"}, {"url": "not an address", "token": "t"}, None):
+            with self.subTest(values=values):
+                self.plugin.handle({"type": "secrets", "values": values})
+                self.assertIsNone(self.plugin.known_base())
+        self.plugin.poll_once()
+        images = [message for message in self.sent if message["type"] == "set_image"]
+        self.assertEqual(images[-1]["image"], "IMG:connect:set up")
+        logs = [message["message"] for message in self.sent if message["type"] == "log"]
+        self.assertTrue(any("Settings > Plugins" in text for text in logs))
+        self.assertFalse(any("t" == text for text in logs))
+
+
 class ManifestTests(unittest.TestCase):
     def test_the_manifest_names_what_the_plugin_handles(self):
         with open(os.path.join(plugin.HERE, "plugin.json")) as file:
             manifest = json.load(file)
         self.assertEqual([action["id"] for action in manifest["actions"]], ["entity", "service"])
         self.assertEqual([condition["id"] for condition in manifest["conditions"]], ["is_on", "state_is"])
+        self.assertTrue(manifest["permissions"]["secrets_at_start"])
         for item in manifest["actions"] + manifest["conditions"]:
             for name in ("token", "url"):  # the address is secret too, so a shared profile cannot redirect the token
                 param = [param for param in item["params"] if param["id"] == name]

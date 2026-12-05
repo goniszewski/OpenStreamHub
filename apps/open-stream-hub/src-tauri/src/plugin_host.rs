@@ -17,6 +17,9 @@
 //! - app → plugin: `{"type":"welcome"}`, `{"type":"invoke","request":7,"action":"set","params":{…},"timeout_ms":
 //!   15000}`, `{"type":"check","request":8,"condition":"is_on","params":{…},"timeout_ms":3000}` (asked when an if /
 //!   else using one of its conditions runs), `{"type":"ping"}`, and `{"type":"reply","id":1,"ok":…}` for each `set_variable`.
+//!   A plugin whose manifest has the `secrets_at_start` permission is also sent `{"type":"secrets","values":{…}}`
+//!   after its `welcome`, and again when one of its secrets is set or forgotten, with each stored secret that is set
+//!   ([`PluginHost::send_secrets`]).
 //!
 //! A check goes the same way as an invoke, from a module's `plugin_check` record, against the manifest's
 //! `conditions`: the same secrets, limits and order, and its answer must carry a boolean `value`, which goes back to
@@ -1968,7 +1971,52 @@ impl PluginHost {
             self.connection_lost(id, &conn, "could not start the plugin's writer");
             return None;
         }
+        self.send_secrets(id);
         Some((id.to_string(), conn, reader))
+    }
+
+    /// Sends a connected plugin whose manifest has the `secrets_at_start` permission its stored secrets, as
+    /// `{"type":"secrets","values":{…}}` with each one that is set, read on a thread of its own since a Keychain read
+    /// may wait for the user. Called after its `welcome` and when one of its secrets is set or forgotten. A secret that
+    /// cannot be read is left out, and the plugin's next press fails with the reason as before.
+    pub fn send_secrets(&self, id: &str) {
+        let (conn, manifest) = {
+            let state = self.lock();
+            let Some(instance) = state.instances.get(id) else {
+                return;
+            };
+            match (&instance.conn, &instance.manifest) {
+                (Some(conn), Some(manifest)) if manifest.permissions.secrets_at_start => {
+                    (Arc::clone(conn), manifest.clone())
+                }
+                _ => return,
+            }
+        };
+        let (host, id) = (self.clone(), id.to_string());
+        let _ = thread::Builder::new()
+            .name(format!("plugin-secrets {id}"))
+            .spawn(move || {
+                let mut values = serde_json::Map::new();
+                for param in manifest.secret_params() {
+                    if let Ok(Some(value)) = host.0.secrets.get(&id, &param.id) {
+                        values.insert(param.id.clone(), Value::String(value));
+                    }
+                }
+                // Only to the connection the values were read for: a restarted plugin is sent its own.
+                let current = host
+                    .lock()
+                    .instances
+                    .get(&id)
+                    .and_then(|instance| instance.conn.clone())
+                    .is_some_and(|now| Arc::ptr_eq(&now, &conn));
+                if !current || host.0.stopped.load(Ordering::SeqCst) {
+                    return;
+                }
+                for value in values.values().filter_map(Value::as_str) {
+                    host.0.secrets.disclosed(&id, value);
+                }
+                let _ = conn.send(&json!({"type":"secrets","values":values}));
+            });
     }
 
     fn message(&self, id: &str, conn: &Arc<Conn>, message: &Value) {
@@ -2570,6 +2618,11 @@ mod tests {
     /// Writes the test manifest for `id`, running `command`, into the plugins folder `dir`; hands back its
     /// fingerprint.
     fn install(dir: &Path, id: &str, command: &[&str]) -> String {
+        install_with(dir, id, command, json!({ "variables": ["room"] }))
+    }
+
+    /// [`install`] with the manifest's `permissions` given.
+    fn install_with(dir: &Path, id: &str, command: &[&str], permissions: Value) -> String {
         let folder = dir.join(id);
         fs::create_dir_all(&folder).unwrap();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2605,7 +2658,7 @@ mod tests {
                     { "id": "token", "label": "Token", "type": "text", "secret": true }
                 ] }
             ],
-            "permissions": { "variables": ["room"] }
+            "permissions": permissions
         })
         .to_string();
         fs::write(folder.join(plugins::MANIFEST_FILE), &manifest).unwrap();
@@ -2621,12 +2674,21 @@ mod tests {
 
     /// A rig whose host starts with the approvals `approve` makes from the manifest's fingerprint.
     fn rig_with(command: &[&str], approve: impl FnOnce(&str) -> Approved) -> Rig {
+        rig_permitted(command, json!({ "variables": ["room"] }), approve)
+    }
+
+    /// A rig whose plugin's manifest has the `permissions` given.
+    fn rig_permitted(
+        command: &[&str],
+        permissions: Value,
+        approve: impl FnOnce(&str) -> Approved,
+    ) -> Rig {
         let root = tempfile::Builder::new()
             .prefix("p")
             .tempdir_in("/tmp")
             .unwrap();
         let dir = root.path().join("plugins");
-        let fingerprint = install(&dir, ID, command);
+        let fingerprint = install_with(&dir, ID, command, permissions);
         let vault = crate::plugin_secrets::memory::Store::default();
         let forwarded = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&forwarded);
@@ -4347,6 +4409,56 @@ mod tests {
         // Enabling a fingerprint other than the file's does not start it either.
         host.set_approval(ID, Some(plugins::fingerprint(b"something else")));
         assert_eq!(host.state_of(ID), Some("not_enabled"));
+    }
+
+    #[test]
+    fn a_plugin_that_asks_for_its_secrets_at_start_gets_them_after_welcome_and_when_one_changes() {
+        let rig = rig_permitted(
+            &["/bin/sleep", "30"],
+            json!({ "secrets_at_start": true }),
+            |fingerprint| [(ID.to_string(), fingerprint.to_string())].into(),
+        );
+        let host = &rig.host;
+        rig.vault
+            .values
+            .lock()
+            .unwrap()
+            .insert(format!("{ID}:token"), "s3cret".into());
+        host.set_usage("m1", used());
+        let (mut plugin, _) = Plugin::hello(host, &host.token(ID));
+        // Only the secrets that are set, each once by id.
+        assert_eq!(
+            plugin.receive_message(),
+            json!({"type":"secrets","values":{"token":"s3cret"}})
+        );
+        host.0.secrets.set(ID, "pin", "1234").unwrap();
+        host.send_secrets(ID);
+        assert_eq!(
+            plugin.receive_message(),
+            json!({"type":"secrets","values":{"token":"s3cret","pin":"1234"}})
+        );
+        // What it was sent is taken out of what it sends back.
+        assert_eq!(host.0.secrets.redact(ID, "pin 1234"), "pin [secret]");
+    }
+
+    #[test]
+    fn a_plugin_without_the_permission_is_sent_no_secrets_until_a_press() {
+        let rig = rig(&["/bin/sleep", "30"]);
+        let host = &rig.host;
+        rig.vault
+            .values
+            .lock()
+            .unwrap()
+            .insert(format!("{ID}:token"), "s3cret".into());
+        host.set_usage("m1", used());
+        let (mut plugin, _) = Plugin::hello(host, &host.token(ID));
+        host.send_secrets(ID);
+        let pressed = invoke_action(host, "set", json!({"entity":"light.desk"}));
+        let asked = plugin.receive_message();
+        assert_eq!(asked["type"], "invoke");
+        plugin.send(json!({"type":"result","request":asked["request"],"ok":true}));
+        assert_eq!(answer(&pressed), Ok(()));
+        assert_eq!(*rig.vault.reads.lock().unwrap(), 0);
     }
 
     #[test]

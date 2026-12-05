@@ -27,6 +27,8 @@ When a key is pressed, the app reads the value (the first time only; a read that
 - A stderr line longer than 64 KiB is cut before it is checked, so a value split by the cut can remain.
 - Values a plugin writes with `set_variable` are not checked.
 
+**Secrets at start.** By default a plugin gets its secrets only with a press or a check, so a plugin that shows live state on its keys (such as Home Assistant) cannot reach its server until the first press. A manifest with `"permissions": {"secrets_at_start": true}` is instead sent a `secrets` message after `welcome`, holding each of its stored secrets that is set (by parameter id, each once), and the whole set again whenever one is set or forgotten in Settings > Plugins; one that is no longer set is missing from it. The values are read on a thread of the app's own, so a Keychain prompt does not hold up the plugin's other messages; a value that cannot be read is left out, and the next press reports why. Values sent this way are taken out of the plugin's logs like those sent with a press. Presses and checks still carry the secrets as before. The first-enable dialog names the permission, and an older app ignores it, so the plugin should still learn its secrets from presses.
+
 A press whose secret has not been read yet waits for that read on a thread the app keeps for that plugin, without holding up presses that need no read or other plugins' presses; that plugin's presses stay in order. If its time (15 seconds, or what is left of a sequence's) runs out while it waits, for example while macOS asks whether the app may use the Keychain item, it fails and is never sent, so allowing access later does not run presses that already failed. The same holds when the module run it came from stops executing (or switches to Test) meanwhile, even if another Live run uses the plugin. With its secrets filled in, a press must still fit the text limits (2048 bytes each, 8192 for all text), or it fails without being sent. A profile saved before this change may still hold a secret's value: its presses are refused until you open the key, choose **Move to the Keychain** (or remove the value) and save. When the Keychain already holds a value, removing it from the profile is offered first, and replacing the stored value needs a second confirmation.
 
 ## Installing
@@ -106,6 +108,7 @@ Unknown fields are refused, so a misspelt field is an error, not silently ignore
 | `permissions.network` | Hosts it says it connects to. Shown only |
 | `permissions.variables` | Variables it may set. Enforced: `set_variable` for any other name is refused |
 | `permissions.programs` | Whether it says it starts other programs. Shown only |
+| `permissions.secrets_at_start` | Whether it is sent its stored secrets when it connects and when one changes, not only with a press or a check (see [Secrets](#secrets)). Needs a secret parameter. Shown in the first-enable dialog |
 
 ## Protocol
 
@@ -121,6 +124,7 @@ The plugin connects to `OSH_PLUGIN_SOCKET` (a Unix socket in a 0700 folder). Eac
 5. For an action with `"events": true`, the app also sends `event` messages, which are not answered (see [Input events](#input-events)).
 6. When an if / else that tests one of its conditions runs, the app sends `{"type":"check","request":9,"condition":"is_on","params":{"entity":"light.desk"},"timeout_ms":3000,"input":{…}}`, answered with the same `result` plus `"value":true` or `false` (see [Conditions](#conditions)). Request numbers are shared with invokes.
 7. For an action with `"image": true`, the app sends `appear` and `disappear`, which are not answered, and the plugin may send `set_image` and `clear_image`, answered with a `reply` (see [Key images](#key-images)).
+8. With `permissions.secrets_at_start`, the app sends `{"type":"secrets","values":{"token":"…"}}` after `welcome` and again whenever one of the plugin's secrets is set or forgotten in Settings > Plugins. It is not answered (see [Secrets](#secrets)).
 
 **Ignore what you do not know.** A newer app may add fields to any message, and new message types. A plugin must ignore both, never fail on them.
 

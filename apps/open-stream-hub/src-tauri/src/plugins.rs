@@ -187,6 +187,10 @@ pub struct Permissions {
     /// Whether it says it starts other programs.
     #[serde(default)]
     pub programs: bool,
+    /// Whether it is sent its stored secrets when it connects, and again when one changes, rather than only with a
+    /// press or a check: for a plugin that shows live state on its keys before the first press.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secrets_at_start: bool,
 }
 
 fn check_label(what: &str, text: &str) -> Result<(), String> {
@@ -435,6 +439,9 @@ impl Manifest {
         for name in &permissions.variables {
             validate_variable_name(name)
                 .map_err(|_| format!("variables permission {name:?} is not a variable name"))?;
+        }
+        if permissions.secrets_at_start && self.secret_params().is_empty() {
+            return Err("the secrets_at_start permission needs a secret parameter".into());
         }
         Ok(())
     }
@@ -1352,6 +1359,27 @@ mod tests {
         serde_json::from_value::<Manifest>(value)
             .map_err(|error| error.to_string())?
             .validate()
+    }
+
+    #[test]
+    fn secrets_at_start_needs_a_secret_to_send() {
+        with(|m| m["permissions"]["secrets_at_start"] = json!(true)).unwrap();
+        let error = with(|m| {
+            m["permissions"]["secrets_at_start"] = json!(true);
+            m["actions"][1]["params"][1]["secret"] = json!(false);
+        })
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "the secrets_at_start permission needs a secret parameter"
+        );
+        // Absent is false, and is not written back.
+        assert!(!manifest().permissions.secrets_at_start);
+        assert!(
+            !serde_json::to_string(&manifest())
+                .unwrap()
+                .contains("secrets_at_start")
+        );
     }
 
     #[test]

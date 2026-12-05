@@ -395,6 +395,7 @@ class Plugin:
         self.work_ready = threading.Condition(self.lock)
         self.next_id = 1
         self.connection = None  # (base url, token), learned from invokes and checks, in memory only
+        self.told_secrets = False  # the app sent a secrets message: it sends them at start, so no press is needed
         # key id -> {"entity", "module", "shown", "retries"}
         self.keys = {}
         self.waiting = {}  # set_image id -> (key id, signature)
@@ -456,6 +457,33 @@ class Plugin:
             self.refresh()
         return token
 
+    def secrets(self, message):
+        """The address and token the app sends when the plugin starts and when either changes (the manifest's
+        secrets_at_start permission), so keys show the state before any press. One that is missing or not a valid
+        address forgets the server: the keys then ask for it to be set up in Settings > Plugins."""
+        values = message.get("values")
+        values = values if isinstance(values, dict) else {}
+        with self.lock:
+            self.told_secrets = True
+        try:
+            base = base_url(values)
+        except HomeAssistantError as error:
+            base = None
+            if values.get("url"):
+                self.log("The address in Settings > Plugins is not usable: %s" % error)
+        if base and isinstance(values.get("token"), str) and values["token"]:
+            self.learn(base, values)
+            return
+        with self.lock:
+            changed = self.connection is not None
+            self.connection = None
+            self.latest.clear()
+            for entry in self.keys.values():
+                entry["shown"] = None
+        self.refresh()
+        if changed:
+            self.log("Set the address and the access token in Settings > Plugins.")
+
     def token_for(self, base):
         """The token, only for the server it came with."""
         with self.lock:
@@ -485,6 +513,8 @@ class Plugin:
                 self.keys.pop(message.get("key"), None)
         elif kind == "reply":
             self.reply(message)
+        elif kind == "secrets":
+            self.secrets(message)
 
     def appear(self, message):
         key = message.get("key")
@@ -576,8 +606,12 @@ class Plugin:
             return
         base = self.known_base()
         if base is None:
-            self.log("press a key bound to Home Assistant once so the plugin gets the access token; until then "
-                     "turning and input events do nothing", once=True)
+            if self.told_secrets:
+                self.log("set the address and the access token in Settings > Plugins; until then turning and "
+                         "input events do nothing", once=True)
+            else:
+                self.log("press a key bound to Home Assistant once so the plugin gets the access token; until then "
+                         "turning and input events do nothing", once=True)
             return
         item = {"kind": kind, "base": base, "entity": entity, "request": None}
         if direction:
@@ -717,7 +751,7 @@ class Plugin:
         faces = {}
         for entity in wanted:
             if token is None:
-                faces[entity] = Face("connect", entity, "", "press once", "")
+                faces[entity] = Face("connect", entity, "", "set up" if self.told_secrets else "press once", "")
                 continue
             try:
                 state = self.server.state(base, token, entity)

@@ -12,6 +12,7 @@ import { WhackScreen } from './WhackScreen';
 import { MemoryScreen } from './MemoryScreen';
 import { SafeScreen } from './SafeScreen';
 import { BeatScreen } from './BeatScreen';
+import { SimonScreen } from './SimonScreen';
 
 describe('DemoKeys', () => {
   it('shows the 15-key module with each key\'s picture and a name for every key', () => {
@@ -75,6 +76,18 @@ describe('MemoryScreen', () => {
   });
 });
 
+describe('SimonScreen', () => {
+  it('shows the four pads dim, the round and best, and waits for Start', () => {
+    const runtime = { getPhase: () => 'idle', start: () => new Promise(() => {}), end: async () => {} } as unknown as DemoRuntime;
+    const markup = renderToStaticMarkup(<SimonScreen runtime={runtime} pathHex="ab" onEnd={() => {}} />);
+    expect(markup).toContain('Simon says');
+    expect(markup).toContain('Press Start on the last key');
+    expect(markup).toContain('>New game<');
+    expect(markup).toContain('>Exit<');
+    expect(markup.match(/image-control key-display demo-key/g)).toHaveLength(15);
+  });
+});
+
 describe('SafeScreen', () => {
   it('asks for the first number and offers a new safe', () => {
     const runtime = { getPhase: () => 'idle', start: () => new Promise(() => {}), end: async () => {}, another: () => runtime } as unknown as DemoRuntime;
@@ -105,6 +118,7 @@ describe('DemosPage', () => {
     const runtime = {} as DemoRuntime;
     const alone = renderToStaticMarkup(<DemosPage desktop devices={[{ module: 'm4315', path_hex: 'ab' }]} runtime={runtime} />);
     expect(alone).toContain('Memory match');
+    expect(alone).toContain('Simon says');
     expect(alone).toContain('A Dial module or 3-knob module or Roller module, when connected, turns the lock.');
     expect(alone).toContain('faders mix the drums');
     const faders = renderToStaticMarkup(<DemosPage desktop devices={[{ module: 'm4315', path_hex: 'ab' }, { module: 'm005s', path_hex: 'ef' }, { module: 'm131e', path_hex: 'cd' }]} runtime={runtime} />);

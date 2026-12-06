@@ -15,7 +15,8 @@
 //! Optional display synchronization ([`LiveDisplay`], opt-in and
 //! hardware-unverified) runs on its own thread with a single coalescing
 //! request slot: M4315 key pages, or the M131E dial (a dial function name or a
-//! clock, at most one dial write per [`DIAL_MIN_INTERVAL`]). The input owner
+//! clock, at most one dial write per [`DIAL_MIN_INTERVAL`], or per the shorter
+//! floor of an animated frame or a plugin picture). The input owner
 //! only records the newest page path and dial function there after the work
 //! for that report was queued or coalesced, and never waits for the display
 //! thread, so display work and display failures never dispatch, suppress, or
@@ -193,7 +194,8 @@ const DISPLAY_ERROR_CHARS: usize = 240;
 const DISPLAY_RECORD_QUEUE: usize = 32;
 
 /// Shortest time between two dial writes: the dial is redrawn at most about once a second
-/// (an animated picture uses [`DIAL_ANIMATION_INTERVAL`]).
+/// (an animated picture uses [`DIAL_ANIMATION_INTERVAL`], a plugin's picture uses
+/// [`DIAL_PLUGIN_INTERVAL`]).
 pub const DIAL_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Longest shortest-time between two dial writes while an animated picture
 /// plays: the floor of the largest frames. A frame near the size limit took 86
@@ -201,6 +203,13 @@ pub const DIAL_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// the worst case. Smaller frames have shorter floors
 /// ([`cooltek_sdk_service::DialAnimation::min_delay_ms_for`]).
 pub const DIAL_ANIMATION_INTERVAL: Duration = Duration::from_millis(150);
+/// Shortest time between two dial writes started by a plugin's new picture:
+/// the animation's largest floor. A plugin picture is at most 40 KiB, and a
+/// frame near the 48 KiB limit took 86 to 121 ms to write on a real M131E, so
+/// this leaves the same margin over the worst case: an animated plugin face
+/// can refresh about six times a second instead of waiting out the plain
+/// interval. A plugin's picture covers the animation, so this is its floor.
+pub const DIAL_PLUGIN_INTERVAL: Duration = Duration::from_millis(150);
 /// Trigger of a dial write started by an animation frame coming due.
 const DIAL_ANIMATION_TRIGGER: &str = "animation";
 /// Trigger of a dial write started by a plugin's new picture.
@@ -306,7 +315,8 @@ impl LiveDisplay {
 
     /// Pairs a dial sink with prepared dial artwork and the sink transport's
     /// write gate, under the same gate contract as [`Self::new`]. The dial is
-    /// written at most once per [`DIAL_MIN_INTERVAL`], only when its face
+    /// written at most once per [`DIAL_MIN_INTERVAL`], or per the shorter floor
+    /// of an animated frame or a plugin picture, only when its face
     /// changes (a dial function switch or a new clock minute).
     pub fn dial(
         sink: impl DisplaySink + Send + 'static,
@@ -1143,10 +1153,10 @@ impl DialState {
         if animation && self.animation_paused() && self.trigger.is_none() {
             return None;
         }
-        // A plugin's picture is held to the plain interval, also over an animation, whose
+        // A plugin's picture is held to its own floor, also over an animation, whose
         // floor was sized for its own frames.
         let min_interval = if plugin {
-            min_interval
+            min_interval.min(DIAL_PLUGIN_INTERVAL)
         } else {
             dial_interval(artwork, min_interval)
         };
@@ -7633,6 +7643,80 @@ mod tests {
         assert_eq!(records.len(), 1, "{records:?}");
         assert_eq!(records[0]["face"], "function:0");
         assert_eq!(display.counts.syncs.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_plugins_dial_picture_refreshes_at_the_plugin_floor_not_the_plain_interval() {
+        assert_eq!(DIAL_PLUGIN_INTERVAL, Duration::from_millis(150));
+        use base64::Engine as _;
+        let session = dial_functions_profile(
+            r#"[
+            {"name":"Meter","bindings":[{"gesture":"right","action":{"type":"plugin","plugin":"com.x.y",
+                "min_version":"1.0.0","action":"meter","params":{}}}]},
+            {"name":"Fine","bindings":[{"gesture":"right","action":{"type":"volume","delta":1}}]}
+        ]"#,
+        );
+        let table = crate::plugin_image::PluginImageTable::default();
+        let keys = PluginKeys::dial(
+            session.profile(),
+            DeviceContext {
+                module: ServiceModule::M131E,
+                serial_number: None,
+            },
+            table.clone(),
+            cooltek_sdk_service::PluginBridge::new(Box::new(|_| Ok(()))),
+            cooltek_sdk_service::SharedVariables::new(),
+        );
+        let clock = ManualClock::new(WallTime::new(9, 0));
+        let artwork =
+            DialArtwork::prepare(DialContent::Function, session.profile(), Box::new(clock))
+                .unwrap()
+                .with_plugin_images(table);
+        // The production plain interval: the plugin's own floor is what paces it.
+        let harness = dial_harness(artwork, DIAL_MIN_INTERVAL, None);
+        let (records_tx, _records) = mpsc::sync_channel(DISPLAY_RECORD_QUEUE);
+        let display = DisplayThread::spawn(
+            harness.display.with_plugin_keys(keys.clone()),
+            session.clone(),
+            Arc::new(AtomicBool::new(false)),
+            records_tx,
+        )
+        .unwrap();
+        display.request(&session, "software_mode");
+        assert!(wait_until(|| written(&harness.fake) == 1));
+        // A plugin face animating: a new picture every 200 ms, just past the floor.
+        let mut pictures: Vec<Vec<u8>> = Vec::new();
+        for shade in 0..8u8 {
+            let mut picture = image::RgbImage::new(240, 240);
+            picture.put_pixel(10, 10, image::Rgb([shade * 30, 0, 0]));
+            let jpeg = crate::dial_artwork::encode(&picture).unwrap();
+            pictures.push(jpeg.clone());
+            keys.set_image(
+                "function:0",
+                0,
+                &base64::engine::general_purpose::STANDARD.encode(&jpeg),
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(200));
+        }
+        // The floor lets the pictures through, newest last, and never faster.
+        assert!(wait_until(|| written(&harness.fake) >= 6));
+        display.stop();
+        let writes = dial_writes(&harness.fake);
+        let plugin_writes = &writes[1..]; // after the function's own first face
+        assert!(
+            plugin_writes.len() >= 4,
+            "{} plugin writes",
+            plugin_writes.len()
+        );
+        assert_eq!(plugin_writes.last().unwrap(), pictures.last().unwrap());
+        let times = harness.times.lock().unwrap().clone();
+        for pair in times.windows(2) {
+            assert!(
+                pair[1] - pair[0] >= DIAL_PLUGIN_INTERVAL - Duration::from_millis(30),
+                "two dial writes too close together: {pair:?}"
+            );
+        }
     }
 
     #[test]

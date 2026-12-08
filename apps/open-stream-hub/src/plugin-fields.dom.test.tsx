@@ -59,7 +59,7 @@ describe('plugin action fields in the DOM', () => {
     let refuse: (error: string) => void = () => {};
     const invoke = ((command: string, args?: unknown) => {
       calls.push([command, args]);
-      return new Promise((resolve, reject) => { answer = resolve; refuse = reject; });
+      return new Promise<unknown>((resolve, reject) => { answer = resolve; refuse = reject; });
     }) as Invoke;
     view = render(<Harness initial={{ type: 'plugin', plugin: 'com.example.lights', min_version: '1.2.0', action: 'set', params: { entity: 'light.d', mode: 'warm' } }}
       seen={[]} plugins={looking} invoke={invoke} />);

@@ -39,8 +39,8 @@
 //! the docs and from a static reading of the official app
 //! (`docs/research/masterhub-twitch-actions.md`). Sign-in, a chat message,
 //! four chat modes, Shield Mode and clear chat were checked on a real
-//! channel (4 December 2026); title/category, ads, markers, clips and token
-//! renewal are experimental.
+//! channel (4 December 2026), title/category on 8 December 2026; ads,
+//! markers, clips and token renewal are experimental.
 //!
 //! **Transport.** The crate has no TLS and no async runtime, so HTTPS goes
 //! through `/usr/bin/curl` as a bounded subprocess (the `osascript` pattern

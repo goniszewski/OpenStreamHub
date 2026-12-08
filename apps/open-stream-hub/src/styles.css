@@ -180,7 +180,7 @@ html,body { overflow:clip; }
 .preview-line .error-text { color:var(--red); }
 .preview-line.done svg { color:var(--green); }
 .fine-print { font-size:11px; color:var(--muted); line-height:1.6; margin:11px 0 0; overflow-wrap:anywhere; }
-.inspector { border-left:1px solid var(--line); padding:34px 22px; min-width:0; }.inspector h2 { font-size:27px; margin-bottom:28px; letter-spacing:-.7px; }.inspector label { font-size:14px; }.inspector input,.inspector select,.inspector .select-trigger { font-size:13px; }
+.inspector { border-left:1px solid var(--line); --inspector-pad-x:22px; padding:34px var(--inspector-pad-x); min-width:0; }.inspector h2 { font-size:27px; margin-bottom:28px; letter-spacing:-.7px; }.inspector label { font-size:14px; }.inspector input,.inspector select,.inspector .select-trigger { font-size:13px; }
 .inspector-divider { height:1px; background:var(--line); margin:26px 0; }.action-fields { margin-top:18px; }.action-fields label { font-weight:500; font-size:12px; }.spaced-label { margin-top:15px; }.modifiers { display:grid; grid-template-columns:1fr 1fr; margin-top:18px; gap:9px; }.modifiers legend { font-size:12px; font-weight:600; margin-bottom:11px; }.modifiers label { display:flex; align-items:center; gap:7px; margin:0; font-size:12px; font-weight:400; }.inspector .full-width { margin-top:24px; font-size:12px; }
 /* The action picker: a trigger styled like the other inputs and its popover, which must be able
    to overflow the fieldset it lives in. */
@@ -230,15 +230,15 @@ html,body { overflow:clip; }
   .event-buttons { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .event-buttons .button { font-size:13px; min-height:49px; }
   .preview-result { font-size:14px; }
-  .inspector { padding:41px 30px; }
+  .inspector { --inspector-pad-x:30px; padding-top:41px; padding-bottom:41px; }
   .inspector h2 { font-size:32px; }
   .inspector label { font-size:16px; }
   .inspector input,.inspector select,.inspector .select-trigger { font-size:16px; }
   .inspector .action-fields label,.inspector .modifiers label { font-size:14px; }
   .inspector .full-width { font-size:14px; }
 }
-@media(max-width:1190px) { .workspace-column { --gutter:24px; }.brand { min-width:175px; }.device-layout { grid-template-columns:minmax(0,1fr); }.workspace { padding:28px 24px; }.inspector { grid-column:1; border-left:0; border-top:1px solid var(--line); padding:26px 24px; }.inspector h2 { margin-bottom:20px; }.inspector .modifiers { grid-template-columns:repeat(4,minmax(0,1fr)); }.hero { --hero-height:260px; }.sidebar { width:170px; }.sidebar nav button { padding-left:9px; gap:10px; font-size:13px; }.profiles-grid { grid-template-columns:200px minmax(0,1fr); }.feature-grid { grid-template-columns:1fr; }.page-content { padding:28px 23px; } }
-@media(max-width:900px) { .workspace-column { --gutter:17px; }.version-label,.header-actions .device-status-pill { display:none; }.app-header { padding:0 16px; gap:15px; }.brand { font-size:18px; min-width:150px; }.profile-switcher { min-width:150px; max-width:230px; }.sidebar { width:155px; padding-left:8px; padding-right:8px; }.sidebar nav button { font-size:12px; gap:9px; }.sidebar nav svg { width:19px; }.theme-picker { gap:2px; }.sidebar .theme-picker button { font-size:10px; padding:5px 3px; }.device-layout { grid-template-columns:210px minmax(0,1fr); }.workspace { padding:26px 17px; }.workspace h1 { font-size:27px; }.hero { --hero-height:230px; margin-top:25px; }.hero-note { font-size:10px; }.event-buttons { grid-template-columns:1fr 1fr; }.inspector { padding:23px 17px; }.profiles-grid { grid-template-columns:1fr; }.saved-profiles { display:block; }.saved-profile { display:inline-flex; width:220px; max-width:100%; }.session-counts { grid-template-columns:1fr 1fr; }.page-title { flex-wrap:wrap; } }
+@media(max-width:1190px) { .workspace-column { --gutter:24px; }.brand { min-width:175px; }.device-layout { grid-template-columns:minmax(0,1fr); }.workspace { padding:28px 24px; }.inspector { grid-column:1; border-left:0; border-top:1px solid var(--line); --inspector-pad-x:24px; padding-top:26px; padding-bottom:26px; }.inspector h2 { margin-bottom:20px; }.inspector .modifiers { grid-template-columns:repeat(4,minmax(0,1fr)); }.hero { --hero-height:260px; }.sidebar { width:170px; }.sidebar nav button { padding-left:9px; gap:10px; font-size:13px; }.profiles-grid { grid-template-columns:200px minmax(0,1fr); }.feature-grid { grid-template-columns:1fr; }.page-content { padding:28px 23px; } }
+@media(max-width:900px) { .workspace-column { --gutter:17px; }.version-label,.header-actions .device-status-pill { display:none; }.app-header { padding:0 16px; gap:15px; }.brand { font-size:18px; min-width:150px; }.profile-switcher { min-width:150px; max-width:230px; }.sidebar { width:155px; padding-left:8px; padding-right:8px; }.sidebar nav button { font-size:12px; gap:9px; }.sidebar nav svg { width:19px; }.theme-picker { gap:2px; }.sidebar .theme-picker button { font-size:10px; padding:5px 3px; }.device-layout { grid-template-columns:210px minmax(0,1fr); }.workspace { padding:26px 17px; }.workspace h1 { font-size:27px; }.hero { --hero-height:230px; margin-top:25px; }.hero-note { font-size:10px; }.event-buttons { grid-template-columns:1fr 1fr; }.inspector { --inspector-pad-x:17px; padding-top:23px; padding-bottom:23px; }.profiles-grid { grid-template-columns:1fr; }.saved-profiles { display:block; }.saved-profile { display:inline-flex; width:220px; max-width:100%; }.session-counts { grid-template-columns:1fr 1fr; }.page-title { flex-wrap:wrap; } }
 @media(max-width:670px) { html,body { overflow:visible; height:auto; }.app-body { overflow:visible; }.app-shell { height:auto; min-height:100vh; overflow:visible; }.header-row { height:auto; min-height:74px; flex-wrap:wrap; padding:14px; gap:12px; }.brand { min-width:0; }.profile-switcher { order:3; width:100%; max-width:none; }.header-actions { margin-left:auto; }.header-actions .button { font-size:12px; padding:8px 10px; }.app-body { display:block; height:auto; min-height:0; }.sidebar-scroll { display:contents; }.sidebar { width:100%; min-height:0; padding:8px; border-right:0; border-bottom:1px solid var(--line); overflow:visible; }.sidebar nav { flex-direction:row; overflow-x:auto; gap:4px; }.sidebar nav button { white-space:nowrap; min-height:43px; width:auto; padding:7px 10px; }.sidebar nav button:disabled { display:none; }.sidebar-bottom { display:flex; align-items:center; padding-top:6px; }.settings-link { width:auto; border-top:0; padding:7px 10px; min-height:35px; font-size:12px; }.sidebar .theme-picker { margin:0 0 0 auto; }.main-content { overflow:visible; min-height:0; }.device-layout { display:block; min-height:0; }.workspace { padding:25px 18px; }.hero { max-width:430px; --hero-height:280px; }.inspector { border-top:1px solid var(--line); }.inspector .modifiers { grid-template-columns:1fr 1fr; }.page-content { padding:25px 16px; }.panel { padding:18px; }.table-panel { padding-left:0; padding-right:0; }.browser-banner { padding:13px 17px; }.compatibility-page .page-title .mode-pill { display:none; } }
 
 .hero.keypad-art { height: 140px; min-height: 0; margin: 12px auto; }
@@ -1021,7 +1021,9 @@ html[data-mod-held] [data-shortcut]:disabled::before { display:none; }
 .base-fit { display:inline-flex; align-items:center; gap:5px; }
 .base-fit[aria-pressed="true"] { border-color:var(--accent); }
 .base-layout.fit .base-layout-grid { width:min(100%, calc((100vh - 230px) * var(--cols,6) / var(--rows,4))); margin:0 auto; }
-.inspector-test { position:sticky; bottom:0; z-index:2; margin:18px -22px 0; padding:12px 22px 14px; background:var(--surface); border-top:1px solid var(--line); }
+.inspector-test { position:sticky; bottom:0; z-index:2; margin:18px calc(-1 * var(--inspector-pad-x)) 0; padding:12px var(--inspector-pad-x) 14px; background:var(--surface); border-top:1px solid var(--line); }
+/* An unapplied key design has its own bar at the same bottom edge, so the test footer steps out of its way. */
+.inspector:has(.key-design-apply.dirty) .inspector-test { position:static; }
 .agent-tools-checklist ul { list-style:none; margin:8px 0; padding:0; }.agent-tools-step { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:start; gap:4px 10px; margin:8px 0; }.agent-tools-step > svg { margin-top:3px; }.agent-tools-step-text { display:flex; flex-direction:column; gap:2px; min-width:0; }.agent-tools-step-text .fine-print { margin:0; color:var(--muted, inherit); }.agent-tools-step-action { display:flex; align-items:center; justify-content:flex-end; gap:8px; }.agent-tools-caveat { margin-bottom:16px; }.agent-tools-ready { display:flex; align-items:center; gap:6px; }
 
 /* Header profile picker: "Editing" micro-label, a quiet marker when the edited profile is not the running one. */
@@ -1076,6 +1078,10 @@ html[data-mod-held] [data-shortcut]:disabled::before { display:none; }
   .main-content.workspace-page>* { flex:none; }
   .main-content.workspace-page>.device-layout { flex:1 1 auto; min-height:0; grid-template-rows:minmax(0,1fr); }
   .workspace-page .workspace-column,.workspace-page .inspector { min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+  /* Sticky offsets are measured inside the scroller's padding, so bottom padding would leave content showing
+     under the pinned test footer. A spacer keeps room at the end of the scroll instead. */
+  .workspace-page .inspector { padding-bottom:0; }
+  .workspace-page .inspector::after { content:""; display:block; height:34px; }
 }
 /* Settings > Plugins: enabled and disabled groups, one card per plugin, inline code for ids, paths and commands. */
 .plugins-panel code:not(.storage-path),.plugin-enable-dialog code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.92em; unicode-bidi:isolate; direction:ltr; overflow-wrap:anywhere; background:var(--header); border:1px solid var(--line); border-radius:4px; padding:0 4px; }

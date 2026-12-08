@@ -180,7 +180,7 @@ html,body { overflow:clip; }
 .preview-line .error-text { color:var(--red); }
 .preview-line.done svg { color:var(--green); }
 .fine-print { font-size:11px; color:var(--muted); line-height:1.6; margin:11px 0 0; overflow-wrap:anywhere; }
-.inspector { border-left:1px solid var(--line); --inspector-pad-x:22px; padding:34px var(--inspector-pad-x); min-width:0; }.inspector h2 { font-size:27px; margin-bottom:28px; letter-spacing:-.7px; }.inspector label { font-size:14px; }.inspector input,.inspector select,.inspector .select-trigger { font-size:13px; }
+.inspector { border-left:1px solid var(--line); --inspector-pad-x:22px; --inspector-pad-end:34px; padding:34px var(--inspector-pad-x) var(--inspector-pad-end); min-width:0; }.inspector h2 { font-size:27px; margin-bottom:28px; letter-spacing:-.7px; }.inspector label { font-size:14px; }.inspector input,.inspector select,.inspector .select-trigger { font-size:13px; }
 .inspector-divider { height:1px; background:var(--line); margin:26px 0; }.action-fields { margin-top:18px; }.action-fields label { font-weight:500; font-size:12px; }.spaced-label { margin-top:15px; }.modifiers { display:grid; grid-template-columns:1fr 1fr; margin-top:18px; gap:9px; }.modifiers legend { font-size:12px; font-weight:600; margin-bottom:11px; }.modifiers label { display:flex; align-items:center; gap:7px; margin:0; font-size:12px; font-weight:400; }.inspector .full-width { margin-top:24px; font-size:12px; }
 /* The action picker: a trigger styled like the other inputs and its popover, which must be able
    to overflow the fieldset it lives in. */
@@ -230,7 +230,7 @@ html,body { overflow:clip; }
   .event-buttons { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .event-buttons .button { font-size:13px; min-height:49px; }
   .preview-result { font-size:14px; }
-  .inspector { --inspector-pad-x:30px; padding-top:41px; padding-bottom:41px; }
+  .inspector { --inspector-pad-x:30px; --inspector-pad-end:41px; padding-top:41px; }
   .inspector h2 { font-size:32px; }
   .inspector label { font-size:16px; }
   .inspector input,.inspector select,.inspector .select-trigger { font-size:16px; }
@@ -1081,7 +1081,7 @@ html[data-mod-held] [data-shortcut]:disabled::before { display:none; }
   /* Sticky offsets are measured inside the scroller's padding, so bottom padding would leave content showing
      under the pinned test footer. A spacer keeps room at the end of the scroll instead. */
   .workspace-page .inspector { padding-bottom:0; }
-  .workspace-page .inspector::after { content:""; display:block; height:34px; }
+  .workspace-page .inspector::after { content:""; display:block; height:var(--inspector-pad-end); }
 }
 /* Settings > Plugins: enabled and disabled groups, one card per plugin, inline code for ids, paths and commands. */
 .plugins-panel code:not(.storage-path),.plugin-enable-dialog code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.92em; unicode-bidi:isolate; direction:ltr; overflow-wrap:anywhere; background:var(--header); border:1px solid var(--line); border-radius:4px; padding:0 4px; }

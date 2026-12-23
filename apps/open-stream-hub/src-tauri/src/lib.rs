@@ -2232,7 +2232,7 @@ fn obs_settings(state: State<'_, AppState>) -> Result<obs::ObsSettingsView, Stri
     state.obs.get()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_obs_settings(
     state: State<'_, AppState>,
     settings: obs::ObsSettings,
@@ -2314,7 +2314,7 @@ fn streamlabs_settings(
     state.streamlabs.get()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_streamlabs_settings(
     state: State<'_, AppState>,
     settings: streamlabs::StreamlabsSettings,
@@ -2644,11 +2644,23 @@ pub fn run() {
             }));
             let obs_off = app.handle().clone();
             state.obs.set_disabler(Box::new(move || {
-                obs_off.state::<AppState>().services.disable_obs();
+                let state = obs_off.state::<AppState>();
+                // Sessions first: a restart under way has registered its process once this returns.
+                if let Err(error) = state.sessions.integration_off(session::Integration::Obs) {
+                    eprintln!("OBS may come back when a profile restarts: {error}");
+                }
+                state.services.disable_obs();
             }));
             let streamlabs_off = app.handle().clone();
             state.streamlabs.set_disabler(Box::new(move || {
-                streamlabs_off.state::<AppState>().services.disable_streamlabs();
+                let state = streamlabs_off.state::<AppState>();
+                if let Err(error) = state
+                    .sessions
+                    .integration_off(session::Integration::Streamlabs)
+                {
+                    eprintln!("Streamlabs may come back when a profile restarts: {error}");
+                }
+                state.services.disable_streamlabs();
             }));
             let disabler = app.handle().clone();
             state.twitch.set_disabler(Box::new(move || {

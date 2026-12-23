@@ -1415,6 +1415,13 @@ impl SpawnForwarder {
     }
 }
 
+/// A connection a session keeps from its Start that Settings can switch off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Integration {
+    Obs,
+    Streamlabs,
+}
+
 struct Managed {
     session: Session,
     request: StartRequest,
@@ -1765,6 +1772,18 @@ impl<R: Runner> Driver<R> {
                 && (managed.session.same_identity(&device)
                     || managed.session.awaits_serial_less(&device))
         })
+    }
+
+    /// `which` was switched off in Settings: no session keeps its connection settings, so no later restart
+    /// connects, including one of a session that has no process now. The next Start reads the switch again.
+    /// The running processes are told separately (`Services::disable_obs`, `Services::disable_streamlabs`).
+    pub fn integration_off(&mut self, which: Integration) {
+        for managed in &mut self.sessions {
+            match which {
+                Integration::Obs => managed.request.obs = None,
+                Integration::Streamlabs => managed.request.streamlabs = None,
+            }
+        }
     }
 
     pub fn resume(
@@ -2686,6 +2705,8 @@ pub enum Input {
     SessionProfile(String, u64, Sender<Result<HeldProfile, String>>),
     /// Every session's current state (`Driver::states`).
     Sessions(Sender<Vec<SessionState>>),
+    /// OBS or Streamlabs was switched off (`Driver::integration_off`).
+    IntegrationOff(Integration, Sender<()>),
     /// The display settings were saved or could not be read
     /// (`Driver::display_settings_changed`).
     DisplaySettingsChanged,
@@ -2747,6 +2768,10 @@ impl<R: Runner> Driver<R> {
             }
             Input::Sessions(reply) => {
                 let _ = reply.send(self.states());
+            }
+            Input::IntegrationOff(which, done) => {
+                self.integration_off(which);
+                let _ = done.send(());
             }
             Input::DisplaySettingsChanged => self.display_settings_changed(now_ms),
             Input::ProfileStep {
@@ -2975,6 +3000,12 @@ impl Manager {
     /// The demo is over; the module's session starts again.
     pub fn release(&self, path_hex: &str) -> Result<(), String> {
         self.request(|done| Input::Release(path_hex.into(), done))
+            .unwrap_or(Ok(()))
+    }
+
+    /// Returns once no session keeps `which`; a restart already under way has then registered its process.
+    pub fn integration_off(&self, which: Integration) -> Result<(), String> {
+        self.request(|done| Input::IntegrationOff(which, done))
             .unwrap_or(Ok(()))
     }
 
@@ -6216,7 +6247,8 @@ mod tests {
         assert_eq!(driver.runner().obs_reads, 1);
         assert_eq!(driver.runner().starts[0].streamlabs, streamlabs_on());
         assert_eq!(driver.runner().streamlabs_reads, 1);
-        // Turning OBS or Streamlabs off (or a new secret) mid-run changes and restarts nothing.
+        // A changed setting or secret alone restarts nothing: switching off is a message of its own
+        // (`switching_an_integration_off_keeps_it_out_of_every_later_restart`).
         driver.runner().obs = None;
         driver.runner().streamlabs = None;
         driver.tick(1_000_000);
@@ -6255,6 +6287,52 @@ mod tests {
         let emitted = format!("{:?}", driver.runner().emitted);
         assert!(!emitted.contains("hunter2"), "{emitted}");
         assert!(!emitted.contains("s3cret"), "{emitted}");
+    }
+
+    #[test]
+    fn switching_an_integration_off_keeps_it_out_of_every_later_restart() {
+        for off in [Integration::Obs, Integration::Streamlabs] {
+            let kept = |request: &StartRequest| {
+                let obs = (off != Integration::Obs)
+                    .then(|| obs_on(Some("hunter2-obs-secret")))
+                    .flatten();
+                let streamlabs = (off != Integration::Streamlabs)
+                    .then(streamlabs_on)
+                    .flatten();
+                assert_eq!(request.obs, obs, "{off:?}");
+                assert_eq!(request.streamlabs, streamlabs, "{off:?}");
+            };
+            let mut driver = Driver::new(FakeRunner {
+                obs: obs_on(Some("hunter2-obs-secret")),
+                streamlabs: streamlabs_on(),
+                ..FakeRunner::default()
+            });
+            driver.inventory(vec![dial("/a")], 0);
+            let id = driver.start(request(&dial("/a"), false), 0).unwrap();
+            // Switched off while the session sleeps: it has no process to tell.
+            driver.power(PowerEvent::Suspend, 10);
+            exit(&mut driver, &id, "", 11);
+            driver.integration_off(off);
+            assert_eq!(starts(&mut driver), 1);
+            assert!(driver.runner().stops.iter().all(|stopped| *stopped == id));
+            driver.power(PowerEvent::Resume, 20);
+            driver.tick(20 + SETTLE_DELAY_MS);
+            assert_eq!(starts(&mut driver), 2);
+            kept(&driver.runner().starts[1]);
+            // A crash restart and a profile switch do not bring it back.
+            let current = last(&mut driver).service_id.unwrap();
+            exit(&mut driver, &current, "boom", 3_000);
+            driver.tick(3_000 + backoff_ms(1));
+            assert_eq!(starts(&mut driver), 3);
+            kept(&driver.runner().starts[2]);
+            driver
+                .switch_profile(&id, "Browser".into(), renamed("Browser"), 5_000)
+                .unwrap();
+            let current = driver.runner().stops.last().unwrap().clone();
+            exit(&mut driver, &current, "", 5_001);
+            assert_eq!(starts(&mut driver), 4);
+            kept(&driver.runner().starts[3]);
+        }
     }
 
     #[test]

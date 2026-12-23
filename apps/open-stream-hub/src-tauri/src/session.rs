@@ -1415,11 +1415,12 @@ impl SpawnForwarder {
     }
 }
 
-/// A connection a session keeps from its Start that Settings can switch off.
+/// A connection a session keeps from its Start that Settings can switch off (for Twitch, also by signing out).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Integration {
     Obs,
     Streamlabs,
+    Twitch,
 }
 
 struct Managed {
@@ -1774,14 +1775,15 @@ impl<R: Runner> Driver<R> {
         })
     }
 
-    /// `which` was switched off in Settings: no session keeps its connection settings, so no later restart
-    /// connects, including one of a session that has no process now. The next Start reads the switch again.
-    /// The running processes are told separately (`Services::disable_obs`, `Services::disable_streamlabs`).
+    /// `which` was switched off or signed out in Settings: no session keeps its connection, so no later restart
+    /// connects, including one of a session that has no process now. The next Start reads the setting again.
+    /// The running processes are told separately (`Services::disable_obs`, `disable_streamlabs`, `disable_twitch`).
     pub fn integration_off(&mut self, which: Integration) {
         for managed in &mut self.sessions {
             match which {
                 Integration::Obs => managed.request.obs = None,
                 Integration::Streamlabs => managed.request.streamlabs = None,
+                Integration::Twitch => managed.request.twitch = None,
             }
         }
     }
@@ -2705,7 +2707,7 @@ pub enum Input {
     SessionProfile(String, u64, Sender<Result<HeldProfile, String>>),
     /// Every session's current state (`Driver::states`).
     Sessions(Sender<Vec<SessionState>>),
-    /// OBS or Streamlabs was switched off (`Driver::integration_off`).
+    /// An integration was switched off (`Driver::integration_off`).
     IntegrationOff(Integration, Sender<()>),
     /// The display settings were saved or could not be read
     /// (`Driver::display_settings_changed`).
@@ -6289,9 +6291,23 @@ mod tests {
         assert!(!emitted.contains("s3cret"), "{emitted}");
     }
 
+    fn twitch_on() -> Option<crate::twitch::TwitchLaunch> {
+        use cooltek_sdk_service::twitch::{TwitchClientId, TwitchToken};
+        Some(crate::twitch::TwitchLaunch {
+            client_id: TwitchClientId::new("abc123DEF".into()).unwrap(),
+            access: TwitchToken::new("s3cretaccess".into()).unwrap(),
+            refresh: TwitchToken::new("s3cretrefresh".into()).unwrap(),
+            user_id: "42".into(),
+        })
+    }
+
     #[test]
     fn switching_an_integration_off_keeps_it_out_of_every_later_restart() {
-        for off in [Integration::Obs, Integration::Streamlabs] {
+        for off in [
+            Integration::Obs,
+            Integration::Streamlabs,
+            Integration::Twitch,
+        ] {
             let kept = |request: &StartRequest| {
                 let obs = (off != Integration::Obs)
                     .then(|| obs_on(Some("hunter2-obs-secret")))
@@ -6299,12 +6315,15 @@ mod tests {
                 let streamlabs = (off != Integration::Streamlabs)
                     .then(streamlabs_on)
                     .flatten();
+                let twitch = (off != Integration::Twitch).then(twitch_on).flatten();
                 assert_eq!(request.obs, obs, "{off:?}");
+                assert_eq!(request.twitch, twitch, "{off:?}");
                 assert_eq!(request.streamlabs, streamlabs, "{off:?}");
             };
             let mut driver = Driver::new(FakeRunner {
                 obs: obs_on(Some("hunter2-obs-secret")),
                 streamlabs: streamlabs_on(),
+                twitch: twitch_on(),
                 ..FakeRunner::default()
             });
             driver.inventory(vec![dial("/a")], 0);

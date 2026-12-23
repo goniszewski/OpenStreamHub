@@ -1631,10 +1631,13 @@ fn run_service(
         None => request.clone(),
     };
     // The Twitch sign-in, only for a session-managed process of a profile
-    // that sends Twitch messages, from the current tokens at every spawn.
-    request.twitch = (sessions.is_some() && twitch::uses_twitch(&request.profile))
-        .then(|| app.state::<AppState>().twitch.for_new_session())
-        .flatten();
+    // that sends Twitch messages, from the current tokens at every spawn of a
+    // session that still holds one.
+    request.twitch = twitch::at_spawn(
+        request.twitch.as_ref(),
+        sessions.is_some() && twitch::uses_twitch(&request.profile),
+        || app.state::<AppState>().twitch.for_new_session(),
+    );
     let request = &request;
     // One forwarder per spawn: nothing of this process reaches the driver
     // after its exit (see `SpawnForwarder`).
@@ -2366,7 +2369,7 @@ fn twitch_settings(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsV
     state.twitch.get()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_twitch_settings(
     state: State<'_, AppState>,
     settings: twitch::TwitchSettings,
@@ -2413,7 +2416,7 @@ fn twitch_cancel_sign_in(state: State<'_, AppState>) -> Result<twitch::TwitchSet
     state.twitch.get()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn twitch_sign_out(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsView, String> {
     state.twitch.sign_out()
 }
@@ -2665,7 +2668,11 @@ pub fn run() {
             }));
             let disabler = app.handle().clone();
             state.twitch.set_disabler(Box::new(move || {
-                disabler.state::<AppState>().services.disable_twitch();
+                let state = disabler.state::<AppState>();
+                if let Err(error) = state.sessions.integration_off(session::Integration::Twitch) {
+                    eprintln!("Twitch may come back when a profile restarts: {error}");
+                }
+                state.services.disable_twitch();
             }));
             state.twitch.start_maintainer();
             // Plugin processes, started for the module runs that execute a profile using them.

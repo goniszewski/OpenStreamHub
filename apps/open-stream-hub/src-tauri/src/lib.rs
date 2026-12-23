@@ -1631,10 +1631,13 @@ fn run_service(
         None => request.clone(),
     };
     // The Twitch sign-in, only for a session-managed process of a profile
-    // that sends Twitch messages, from the current tokens at every spawn.
-    request.twitch = (sessions.is_some() && twitch::uses_twitch(&request.profile))
-        .then(|| app.state::<AppState>().twitch.for_new_session())
-        .flatten();
+    // that sends Twitch messages, from the current tokens at every spawn of a
+    // session that still holds one.
+    request.twitch = twitch::at_spawn(
+        request.twitch.as_ref(),
+        sessions.is_some() && twitch::uses_twitch(&request.profile),
+        || app.state::<AppState>().twitch.for_new_session(),
+    );
     let request = &request;
     // One forwarder per spawn: nothing of this process reaches the driver
     // after its exit (see `SpawnForwarder`).
@@ -2232,7 +2235,7 @@ fn obs_settings(state: State<'_, AppState>) -> Result<obs::ObsSettingsView, Stri
     state.obs.get()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_obs_settings(
     state: State<'_, AppState>,
     settings: obs::ObsSettings,
@@ -2314,7 +2317,7 @@ fn streamlabs_settings(
     state.streamlabs.get()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_streamlabs_settings(
     state: State<'_, AppState>,
     settings: streamlabs::StreamlabsSettings,
@@ -2338,7 +2341,6 @@ fn streamlabs_status(
 ) -> Result<streamlabs::StreamlabsConnection, String> {
     state.streamlabs.probe()
 }
-
 
 // The Streamlabs listings for the editor name fields, like the OBS ones: one
 // short loopback connection per reply with the saved endpoint and the held
@@ -2367,7 +2369,7 @@ fn twitch_settings(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsV
     state.twitch.get()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_twitch_settings(
     state: State<'_, AppState>,
     settings: twitch::TwitchSettings,
@@ -2414,7 +2416,7 @@ fn twitch_cancel_sign_in(state: State<'_, AppState>) -> Result<twitch::TwitchSet
     state.twitch.get()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn twitch_sign_out(state: State<'_, AppState>) -> Result<twitch::TwitchSettingsView, String> {
     state.twitch.sign_out()
 }
@@ -2636,23 +2638,41 @@ pub fn run() {
             let state = app.state::<AppState>();
             // A renewed Twitch token reaches the running services of that user in place.
             let pusher = app.handle().clone();
-            state.twitch.set_pusher(Box::new(move |user_id, client_id, token| {
-                pusher
-                    .state::<AppState>()
-                    .services
-                    .push_twitch_token(user_id, client_id, token);
-            }));
+            state
+                .twitch
+                .set_pusher(Box::new(move |user_id, client_id, token| {
+                    pusher
+                        .state::<AppState>()
+                        .services
+                        .push_twitch_token(user_id, client_id, token);
+                }));
             let obs_off = app.handle().clone();
             state.obs.set_disabler(Box::new(move || {
-                obs_off.state::<AppState>().services.disable_obs();
+                let state = obs_off.state::<AppState>();
+                // Sessions first: a restart under way has registered its process once this returns.
+                if let Err(error) = state.sessions.integration_off(session::Integration::Obs) {
+                    eprintln!("OBS may come back when a profile restarts: {error}");
+                }
+                state.services.disable_obs();
             }));
             let streamlabs_off = app.handle().clone();
             state.streamlabs.set_disabler(Box::new(move || {
-                streamlabs_off.state::<AppState>().services.disable_streamlabs();
+                let state = streamlabs_off.state::<AppState>();
+                if let Err(error) = state
+                    .sessions
+                    .integration_off(session::Integration::Streamlabs)
+                {
+                    eprintln!("Streamlabs may come back when a profile restarts: {error}");
+                }
+                state.services.disable_streamlabs();
             }));
             let disabler = app.handle().clone();
             state.twitch.set_disabler(Box::new(move || {
-                disabler.state::<AppState>().services.disable_twitch();
+                let state = disabler.state::<AppState>();
+                if let Err(error) = state.sessions.integration_off(session::Integration::Twitch) {
+                    eprintln!("Twitch may come back when a profile restarts: {error}");
+                }
+                state.services.disable_twitch();
             }));
             state.twitch.start_maintainer();
             // Plugin processes, started for the module runs that execute a profile using them.

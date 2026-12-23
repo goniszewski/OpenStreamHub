@@ -104,6 +104,17 @@ pub struct TwitchLaunch {
     pub user_id: String,
 }
 
+/// The sign-in a spawn carries: the current tokens (they rotate), but only for a
+/// session that still holds one from its Start. Switching Twitch off or signing
+/// out drops it, so signing in again reaches that session only at its next Start.
+pub fn at_spawn(
+    kept: Option<&TwitchLaunch>,
+    uses_twitch: bool,
+    current: impl FnOnce() -> Option<TwitchLaunch>,
+) -> Option<TwitchLaunch> {
+    kept.filter(|_| uses_twitch).and_then(|_| current())
+}
+
 /// `masterhub-service run` arguments for a session's Twitch connection: the
 /// client id and `--twitch-token-stdin`. Never the tokens.
 pub fn twitch_args(launch: Option<&TwitchLaunch>) -> Vec<OsString> {
@@ -233,7 +244,10 @@ impl TwitchState {
         Self::open_with_vault(app_data, vault)
     }
 
-    pub fn open_with_vault(app_data: Result<&Path, String>, vault: Box<dyn PasswordVault>) -> Arc<Self> {
+    pub fn open_with_vault(
+        app_data: Result<&Path, String>,
+        vault: Box<dyn PasswordVault>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             file: app_data.map(|directory| SettingsFile {
                 directory: directory.to_path_buf(),
@@ -582,11 +596,7 @@ impl TwitchState {
             .cancel_sign_in
             .lock()
             .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = false;
-        for slot in [
-            &self.refreshed_at,
-            &self.validated_at,
-            &self.expires_at,
-        ] {
+        for slot in [&self.refreshed_at, &self.validated_at, &self.expires_at] {
             *slot
                 .lock()
                 .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = None;
@@ -765,9 +775,11 @@ impl TwitchState {
         let state = Arc::clone(self);
         let _ = std::thread::Builder::new()
             .name("twitch-maintainer".into())
-            .spawn(move || loop {
-                state.maintain(Instant::now());
-                std::thread::sleep(MAINTAIN_EVERY);
+            .spawn(move || {
+                loop {
+                    state.maintain(Instant::now());
+                    std::thread::sleep(MAINTAIN_EVERY);
+                }
             });
     }
 }
@@ -938,6 +950,24 @@ mod tests {
             refresh: TwitchToken::new(REFRESH.into()).unwrap(),
             user_id: String::new(),
         }
+    }
+
+    #[test]
+    fn a_spawn_takes_current_tokens_only_for_a_session_that_still_holds_a_sign_in() {
+        let renewed = TwitchLaunch {
+            user_id: "renewed".into(),
+            ..launch()
+        };
+        let current = || Some(renewed.clone());
+        assert_eq!(
+            at_spawn(Some(&launch()), true, current),
+            Some(renewed.clone())
+        );
+        // Switched off since its Start (or never signed in): signing in again changes nothing.
+        assert_eq!(at_spawn(None, true, current), None);
+        // A profile that sends nothing to Twitch never gets the tokens.
+        assert_eq!(at_spawn(Some(&launch()), false, current), None);
+        assert_eq!(at_spawn(Some(&launch()), true, || None), None);
     }
 
     /// A vault that records what is stored, and can be told to fail.

@@ -1083,7 +1083,10 @@ impl Services {
     /// Tells every running service started with OBS to connect to it no more
     /// (`obs_disable`), because OBS was switched off in Settings.
     pub fn disable_obs(&self) -> usize {
-        self.disable_where(|handle| handle.obs, cooltek_sdk_service::obs::disable_request())
+        self.disable_where(
+            |handle| handle.obs,
+            cooltek_sdk_service::obs::disable_request(),
+        )
     }
 
     /// Like [`Services::disable_obs`], for Streamlabs (`streamlabs_disable`).

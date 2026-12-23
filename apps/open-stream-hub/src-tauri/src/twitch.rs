@@ -233,7 +233,10 @@ impl TwitchState {
         Self::open_with_vault(app_data, vault)
     }
 
-    pub fn open_with_vault(app_data: Result<&Path, String>, vault: Box<dyn PasswordVault>) -> Arc<Self> {
+    pub fn open_with_vault(
+        app_data: Result<&Path, String>,
+        vault: Box<dyn PasswordVault>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             file: app_data.map(|directory| SettingsFile {
                 directory: directory.to_path_buf(),
@@ -582,11 +585,7 @@ impl TwitchState {
             .cancel_sign_in
             .lock()
             .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = false;
-        for slot in [
-            &self.refreshed_at,
-            &self.validated_at,
-            &self.expires_at,
-        ] {
+        for slot in [&self.refreshed_at, &self.validated_at, &self.expires_at] {
             *slot
                 .lock()
                 .map_err(|_| "Twitch sign-in lock is unavailable".to_string())? = None;
@@ -765,9 +764,11 @@ impl TwitchState {
         let state = Arc::clone(self);
         let _ = std::thread::Builder::new()
             .name("twitch-maintainer".into())
-            .spawn(move || loop {
-                state.maintain(Instant::now());
-                std::thread::sleep(MAINTAIN_EVERY);
+            .spawn(move || {
+                loop {
+                    state.maintain(Instant::now());
+                    std::thread::sleep(MAINTAIN_EVERY);
+                }
             });
     }
 }

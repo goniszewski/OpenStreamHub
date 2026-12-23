@@ -2339,7 +2339,6 @@ fn streamlabs_status(
     state.streamlabs.probe()
 }
 
-
 // The Streamlabs listings for the editor name fields, like the OBS ones: one
 // short loopback connection per reply with the saved endpoint and the held
 // token, which never reaches the webview. Refused without connecting while
@@ -2636,12 +2635,14 @@ pub fn run() {
             let state = app.state::<AppState>();
             // A renewed Twitch token reaches the running services of that user in place.
             let pusher = app.handle().clone();
-            state.twitch.set_pusher(Box::new(move |user_id, client_id, token| {
-                pusher
-                    .state::<AppState>()
-                    .services
-                    .push_twitch_token(user_id, client_id, token);
-            }));
+            state
+                .twitch
+                .set_pusher(Box::new(move |user_id, client_id, token| {
+                    pusher
+                        .state::<AppState>()
+                        .services
+                        .push_twitch_token(user_id, client_id, token);
+                }));
             let obs_off = app.handle().clone();
             state.obs.set_disabler(Box::new(move || {
                 let state = obs_off.state::<AppState>();

@@ -845,8 +845,7 @@ fn twitch_settings_payloads_match_the_shared_fixture() {
     let default = state.get().unwrap();
     let settings_args =
         json!({ "settings": { "enabled": true, "client_id": "abcdefghijklmnopqrstuvwxyz0123" } });
-    let input: TwitchSettings =
-        serde_json::from_value(settings_args["settings"].clone()).unwrap();
+    let input: TwitchSettings = serde_json::from_value(settings_args["settings"].clone()).unwrap();
     let saved = state.set(input).unwrap();
     // The settings argument carries no token field: one is refused.
     assert!(
